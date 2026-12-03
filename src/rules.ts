@@ -1,6 +1,8 @@
 import {
   buildings,
   isCapital,
+  isFinished,
+  currentRules,
   costs,
   goods,
   neighbors,
@@ -154,7 +156,7 @@ export function invalid(s: State, a: Action): string {
   const { kind: k, e, i, to } = a,
     f = s.active,
     r = s.layers[e]?.[i];
-  if (!r || s.winner !== null) return "ended";
+  if (!r || isFinished(s)) return "ended";
   if (s.ap < actionPoints(k)) return "noAP";
   if (
     ![
@@ -191,7 +193,7 @@ export function invalid(s: State, a: Action): string {
     const item = a.slot === undefined ? null : r.structures[a.slot];
     if (!item || item.kind !== a.building) return "missingBuilding";
     if (k === "demolish") {
-      return item.kind === "outpost" &&
+      return s.rules !== currentRules && item.kind === "outpost" &&
         item.pending !== "build" &&
         !hasHoldings(s, f, r)
         ? "lastOutpost"
@@ -327,10 +329,12 @@ export function primary(i: number, e: number): Good {
 export function income(s: State, f: number) {
   const total = { food: 0, wood: 0, ore: 0, energy: 0 };
   let armies = 0;
+  let controlsCapital = false;
   s.layers.forEach((layer, e) =>
     layer.forEach((r, i) => {
       if (r.army?.owner === f) armies++;
       if (r.owner !== f) return;
+      if (isCapital(s, i)) controlsCapital = true;
       if (r.city) {
         total.food += 1 + r.city;
         total.wood++;
@@ -343,6 +347,8 @@ export function income(s: State, f: number) {
       total[primary(i, e)] += echoIncome(s, e, i);
     }),
   );
+  if (s.difficulty && controlsCapital && total.ore === 0 && s.factions[f].stock.ore < 3)
+    total.ore = 1;
   total.food -= Math.ceil(armies / 2);
   return total;
 }

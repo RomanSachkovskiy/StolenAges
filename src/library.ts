@@ -1,5 +1,6 @@
+import type { Maneuver } from "./maneuver";
 import type { Replay } from "./replay";
-import type { OpponentCount } from "./world";
+import { isFinished, type OpponentCount } from "./world";
 
 export const libraryLimit = 5;
 export class LibraryFull extends Error {}
@@ -10,9 +11,11 @@ export interface MatchSummary {
   opponents: OpponentCount;
   round: number;
   winner: number | null;
+  reason?: string;
 }
 
 export interface SavedMatch extends MatchSummary {
+  plannedManeuver?: Maneuver;
   replay: Replay;
   era: number;
   selected: number;
@@ -21,12 +24,7 @@ export interface SavedMatch extends MatchSummary {
   crashes: number;
 }
 
-export interface ReplaySummary {
-  id: string;
-  savedAt: number;
-  opponents: OpponentCount;
-  round: number;
-  winner: number;
+export interface ReplaySummary extends MatchSummary {
   label?: string;
 }
 
@@ -118,8 +116,8 @@ export async function writeRecord<K extends Collection>(
       if (found.result !== undefined) {
         if (
           collection === "matches" &&
-          found.result.winner !== null &&
-          summary.winner === null
+          isFinished(found.result) &&
+          !isFinished(summary)
         ) {
           reject(new Error("The saved match is already complete"));
           tx.abort();

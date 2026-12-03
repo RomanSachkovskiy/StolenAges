@@ -73,7 +73,7 @@ it("upgrades through both levels and preserves output until construction complet
   expect(s.factions[0].stock.wood).toBe(wood + 1);
 });
 
-it("protects only the last outpost and leaves control unchanged when another holding remains", () => {
+it("allows dismantling the last outpost without abandoning the province in new matches", () => {
   const s = newGame(4);
   for (const layer of s.layers)
     for (const r of layer) {
@@ -85,10 +85,12 @@ it("protects only the last outpost and leaves control unchanged when another hol
   area.structures[0] = { kind: "outpost", level: 2, pending: null };
   const order = { kind: "demolish", e: 0, i: 4, slot: 0, building: "outpost" };
   s.ap = 0;
-  expect(execute(s, order)).toBe("lastOutpost");
-  expect(s.winner).toBeNull();
-  s.layers[2][0].owner = 0;
+  const draft = structuredClone(s);
+  delete draft.rules;
+  expect(execute(draft, order)).toBe("lastOutpost");
   expect(execute(s, order)).toBe("");
+  expect(s.winner).toBeNull();
+  expect(area.structures[0]).toBeNull();
   expect(area.owner).toBe(0);
 });
 

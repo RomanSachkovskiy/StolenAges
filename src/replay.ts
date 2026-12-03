@@ -3,7 +3,10 @@ import {
   buildingCapacity,
   buildings,
   eraCount,
+  currentRules,
+  difficulties,
   goods,
+  isFinished,
   maxRounds,
   techs,
   terrain,
@@ -69,7 +72,7 @@ function numberIn(value: unknown, min: number, max: number): value is number {
   );
 }
 
-function oneOf(value: unknown, list: string[]): value is string {
+function oneOf(value: unknown, list: readonly string[]): value is string {
   return typeof value === "string" && list.includes(value);
 }
 
@@ -186,10 +189,24 @@ function validOrder(value: unknown, state: Snapshot) {
   return true;
 }
 
+function validResult(value: Record<string, unknown>, opponents: number) {
+  const { winner, reason, rules } = value;
+  if (winner === null)
+    return reason === "" ||
+      (rules === currentRules && reason === "playerEliminated" && opponents > 1);
+  if (!numberIn(winner, 0, opponents)) return false;
+  return rules === currentRules
+    ? oneOf(reason, ["conquest", "scoreTarget", "points"])
+    : oneOf(reason, ["eliminated", "points", "domination"]);
+}
+
 function validSnapshot(value: unknown): value is Snapshot {
   if (
     !record(value) ||
     value.version !== 3 ||
+    (value.rules !== undefined &&
+      (value.rules !== currentRules || value.difficulty === undefined)) ||
+    (value.difficulty !== undefined && !oneOf(value.difficulty, difficulties)) ||
     (value.opponents !== 1 && value.opponents !== 2 && value.opponents !== 3)
   )
     return false;
@@ -200,8 +217,6 @@ function validSnapshot(value: unknown): value is Snapshot {
     round,
     active,
     ap,
-    winner,
-    reason,
     layers,
     factions,
   } = value;
@@ -211,10 +226,7 @@ function validSnapshot(value: unknown): value is Snapshot {
     numberIn(round, 1, maxRounds) &&
     numberIn(active, 0, opponents) &&
     numberIn(ap, 0, actionsPerTurn(opponents)) &&
-    (winner === null
-      ? reason === ""
-      : numberIn(winner, 0, opponents) &&
-        oneOf(reason, ["eliminated", "points", "domination"])) &&
+    validResult(value, opponents) &&
     Array.isArray(factions) &&
     factions.length === opponents + 1 &&
     factions.every(validFaction) &&
@@ -249,7 +261,7 @@ export function parseReplay(raw: string): Replay {
       !previous &&
       (state.round !== 1 ||
         state.active !== 0 ||
-        state.winner !== null ||
+        isFinished(state) ||
         order !== null)
     )
       throw new Error("Invalid initial frame");
@@ -257,16 +269,19 @@ export function parseReplay(raw: string): Replay {
       previous &&
       (state.seed !== previous.seed ||
         state.opponents !== previous.opponents ||
+        state.difficulty !== previous.difficulty ||
+        state.rules !== previous.rules ||
         state.round < previous.round ||
         state.round > previous.round + 1 ||
-        (previous.winner !== null &&
-          (state.winner !== previous.winner || order !== null)))
+        (isFinished(previous) &&
+          (state.winner !== previous.winner || state.reason !== previous.reason ||
+           state.round !== previous.round || order !== null)))
     )
       throw new Error("Invalid replay sequence");
     if (order !== null && !validOrder(order, state))
       throw new Error("Invalid replay order");
     previous = state;
   }
-  if (previous?.winner === null) throw new Error("The match is unfinished");
+  if (!previous || !isFinished(previous)) throw new Error("The match is unfinished");
   return value as unknown as Replay;
 }

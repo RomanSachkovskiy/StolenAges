@@ -68,12 +68,19 @@ try {
     await page.goto("https://atlas.test/StolenAges/");
     await expect(button("Продолжить")).toHaveCount(0);
     await button("Новая партия").click();
+    await expect(page.getByLabel("Сложность")).toHaveValue("hard");
     await expect(page.getByLabel("Соперники")).toHaveValue("2");
     if (width === 1920) await capture(page, "opponent-count");
     await button("Начать партию").click();
     await button("Пропустить").click();
     await expect(counter).toContainText("1/18");
     await expect(page.locator(".scaleLabel")).toHaveText(/\d+%/);
+    await button("Запасы").click();
+    const standings = page.locator("details").filter({ hasText: "Города и поселения" });
+    await expect(standings).toHaveCount(3);
+    await standings.first().locator("summary").click();
+    await expect(standings.first().getByText("Временное эхо")).toBeVisible();
+    await button("Закрыть").click();
     const base = await zoom();
     await button("Приблизить").click();
     expect(await zoom()).toBeGreaterThan(base);
@@ -93,6 +100,7 @@ try {
     await button("Действия").click();
     const area = page.getByLabel("Регион", { exact: true });
     await expect(area.locator("option")).toHaveCount(12);
+    await expect(button("Улучшить город")).toContainText("+1 к счёту");
     await area.selectOption({ label: "Солнечная нива" });
     await button("Аванпост").click();
     await expect(counter).toContainText("4/5");

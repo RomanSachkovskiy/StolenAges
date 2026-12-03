@@ -1,3 +1,5 @@
+import { availableFollowUp, suggestManeuver, type Maneuver } from "./maneuver";
+import { victoryThreats } from "./victory-preview";
 import { route } from "./rules";
 import Phaser from "phaser";
 import { Atlas } from "./map";
@@ -6,12 +8,17 @@ import {
   buildingCapacity,
   defaultOpponents,
   isCapital,
+  isFinished,
+  scoreTarget,
   type OpponentCount,
+  difficulties,
+  type Difficulty,
   type Region,
   dominationTarget,
   goods,
   maxRounds,
   newGame,
+  neighbors,
   prerequisites,
   terrain,
   techs,
@@ -37,7 +44,7 @@ import {
   primary,
   product,
 } from "./rules";
-import { execute, hostile, powers } from "./combat";
+import { execute, hostile, attackForecast, previewOrder } from "./combat";
 import { resolveTurn, score } from "./round";
 import { place, translate, type Lang } from "./locale";
 import {
@@ -110,13 +117,15 @@ try {
 } catch {
   // The default language is available without storage.
 }
-function fresh(opponents: OpponentCount) {
-  return newGame(crypto.getRandomValues(new Uint32Array(1))[0], opponents);
+function fresh(opponents: OpponentCount, difficulty: Difficulty = "hard") {
+  return newGame(crypto.getRandomValues(new Uint32Array(1))[0], opponents, difficulty);
 }
 let preferences = readPreferences();
+let difficultyChoice: Difficulty = "hard";
 let opponentChoice: OpponentCount = defaultOpponents;
 let matchId = "";
 let replay = newReplay(state);
+let plannedManeuver: Maneuver | undefined;
 let hasSlot = false;
 let creatingMatch = false;
 let manualSavePending = false;
@@ -166,7 +175,7 @@ const view = {
   select: (i: number) => {
     if (screen !== "game" || playback) return;
     selected = i;
-    panel = "build";
+    panel = state.layers[era][i].owner > 0 ? "army" : "build";
     draw();
   },
 };
@@ -186,7 +195,7 @@ let activeSince = performance.now(),
   crashes = 0;
 function checkpoint() {
   const now = performance.now();
-  if (wasVisible && state.winner === null && started)
+  if (wasVisible && !isFinished(state) && started)
     playedMs += Math.max(0, now - activeSince);
   activeSince = now;
 }
@@ -226,13 +235,14 @@ async function start() {
       if (preferences.savesEnabled) throw new Error("Saves unavailable");
     }
 
-    const nextState = fresh(opponentChoice);
+    const nextState = fresh(opponentChoice, difficultyChoice);
     const nextReplay = newReplay(nextState);
     const id = crypto.randomUUID();
     if (preferences.savesEnabled)
       await persistMatch(id, nextReplay, 0, 0, 0, 0, 0, true);
     state = nextState;
     replay = nextReplay;
+    plannedManeuver = undefined;
     matchId = id;
     hasSlot = preferences.savesEnabled;
     autosaveSuspended = false;
@@ -259,25 +269,49 @@ function changeEra(e: number) {
   sheet.scrollTop = 0;
   draw();
 }
+function lastTurnLosses() {
+  const losses: { e: number; i: number; faction: number }[] = [];
+  const previousRound = state.round - 1;
+  for (let n = replay.frames.length - 1; n > 0; n--) {
+    const { state: snapshot, order } = replay.frames[n];
+    if (snapshot.round < previousRound) break;
+    if (
+      order?.round !== previousRound ||
+      order.f === 0 ||
+      order.outcome !== "captured"
+    ) continue;
+    const { e, to } = order.action;
+    if (to !== undefined && replay.frames[n - 1].state.layers[e][to].owner === 0)
+      losses.push({ e, i: to, faction: order.f });
+  }
+  return losses.reverse();
+}
+
 function finishPlayback() {
   if (!playback) return;
   window.clearTimeout(playbackTimer);
   for (const { entry, state: afterOrder } of playback.orders)
     recordFrame(replay, afterOrder, entry);
+  const lastOrder = playback.orders.at(-1);
   state = playback.result;
-  recordFrame(replay, state, null);
+  if (!lastOrder || !isFinished(lastOrder.state)) recordFrame(replay, state, null);
   playback = undefined;
   displayState = undefined;
   playbackPanel.hidden = true;
   playbackStatus.replaceChildren();
   atlas.showOrder();
   atlas.restoreCamera(returnCamera);
-  if (state.winner !== null) finishMatch();
+  if (isFinished(state)) finishMatch();
   else {
     open("game");
+    const losses = lastTurnLosses();
+    if (losses.length)
+      toast(t("lossNotice").replace("{count}", String(losses.length)));
+    else if (plannedManeuver && availableFollowUp(state, plannedManeuver))
+      toast(t("maneuverJournal"));
     tickAutosave();
   }
-  if (state.winner === null)
+  if (!isFinished(state))
     foot
       .querySelector<HTMLButtonElement>(".primary")
       ?.focus({ preventScroll: true });
@@ -340,6 +374,40 @@ function table(parent: HTMLElement, k: string, v: string) {
   row.append(el("span", k), el("b", v));
   parent.append(row);
 }
+function showScore(parent: HTMLElement, faction: number) {
+  const { total, breakdown } = score(state, faction);
+  const details = el("details");
+  const goal = state.rules ? "/" + scoreTarget(state.opponents) : "";
+  details.append(el("summary", t(flags[faction]) + " · " + t("score") + " " + total + goal));
+  for (const [source, points] of Object.entries(breakdown))
+    table(details, t(source), String(points));
+  parent.append(details);
+}
+
+function showVictoryThreats(parent: HTMLElement) {
+  for (const threat of victoryThreats(state)) {
+    const { action, faction, reason } = threat;
+    const target = action.to ?? action.i;
+    const order = action.kind === "march" ? t("attack") + " " + name(action.i) + " → " + name(target)
+      : orderTitle(action) + " · " + name(target);
+    const warning = el("div", "", "victory-warning");
+    warning.append(
+      el("p", t(reason === "playerEliminated" ? "personalThreat" : "winningThreat")
+        .replace("{faction}", t(flags[faction]) + (reason === "scoreTarget" ? " (" + threat.score + "/" + scoreTarget(state.opponents) + ")" : ""))
+        .replace("{era}", t(eraKeys[action.e]))
+        .replace("{order}", order)),
+      btn(t("inspectHolding"), () => {
+        era = action.e;
+        selected = target;
+        panel = "army";
+        atlas.focus(target);
+        open("game");
+      }),
+    );
+    parent.append(warning);
+  }
+}
+
 function orderTitle(a: Action, current = state) {
   if (a.kind === "city")
     return t(isCapital(current, a.i) ? "city" : "developSettlement");
@@ -357,13 +425,9 @@ function hint(a: Action) {
   const tech = state.factions[state.active].tech;
   if (k === "march") {
     if (!hostile(state, a)) return t("marchEffect");
-    const p = powers(state, a);
-    const outlook =
-      p.attack * 0.9 >= p.defense
-        ? "high"
-        : p.attack * 1.1 < p.defense
-          ? "low"
-          : "medium";
+    const p = attackForecast(state, a);
+    const outlook = p.alwaysCapture ? "captureCertain" : p.canCapture ? "capturePossible" : "captureImpossible";
+    const warning = p.hp <= p.minLoss ? "fatalAttack" : p.hp <= p.maxLoss ? "riskyAttack" : "";
     return (
       t(outlook) +
       " · " +
@@ -373,7 +437,10 @@ function hint(a: Action) {
       " / " +
       t("defense") +
       " " +
-      p.defense
+      p.defense +
+      " · " + t("hpLoss") + " " + Math.min(p.hp, p.minLoss) +
+      (Math.min(p.hp, p.maxLoss) > p.minLoss ? "–" + Math.min(p.hp, p.maxLoss) : "") +
+      (warning ? " · " + t(warning) : "")
     );
   }
   if (product[k])
@@ -385,22 +452,18 @@ function hint(a: Action) {
       " / " +
       t("round")
     );
+  if (k === "city") {
+    const preview = previewOrder(state, a);
+    const delta = preview ? score(preview, state.active).total - score(state, state.active).total : undefined;
+    const gain = delta === undefined ? "" : " · " + (delta >= 0 ? "+" : "") + delta + " " + t("victoryPoints");
+    return "→ " + t("level") + " " + (state.layers[a.e][a.i].city + 1) +
+      " · +1 " + t("food") + " / " + t("round") + " · +2 " + t("defense") + gain;
+  }
   const notes: Record<string, string> = {
     tower: "+" + (tech.includes("fortification") ? 3 : 2) + " " + t("defense"),
     wall: "+" + (tech.includes("fortification") ? 5 : 4) + " " + t("defense"),
     fortifiedBridge: "+2 " + t("defense"),
     academy: t("academyEffect"),
-    city:
-      "→ " +
-      t("level") +
-      " " +
-      (state.layers[a.e][a.i].city + 1) +
-      " · +1 " +
-      t("food") +
-      " / " +
-      t("round") +
-      " · +2 " +
-      t("defense"),
     train: "+1 " + t("level"),
     infantry: t("recruitEffect") + " · 10 " + t("hp"),
     ranged: t("recruitEffect") + " · 10 " + t("hp"),
@@ -463,7 +526,7 @@ function echoPreview(a: Action) {
   }
   return effects.join(" / ");
 }
-function runOrder(a: Action) {
+function runOrder(a: Action, plan?: Maneuver) {
   const err = execute(state, a);
   if (err) {
     toast(t(err));
@@ -471,9 +534,14 @@ function runOrder(a: Action) {
   }
   checkpoint();
   const entry = state.log.at(-1)!;
+  if (plan) {
+    plannedManeuver = plan;
+    selected = plan.move.to;
+    atlas.focus(selected);
+  }
   recordFrame(replay, state);
   toast(t(entry.outcome || (isImmediate(a.kind) ? "ready" : "pending")));
-  if (state.winner !== null) finishMatch();
+  if (isFinished(state)) finishMatch();
   else draw();
 }
 
@@ -492,14 +560,14 @@ function upgradeHint(kind: string) {
   return "+1 " + t("defense");
 }
 
-function actionButton(a: Action) {
+function actionButton(a: Action, label = actionText(a), plan?: Maneuver) {
   const reason = invalid(state, a);
   const price = amountText(cost(state, a));
   const parts = [actionPoints(a.kind) + " " + t("ap"), price].filter(Boolean);
-  const b = btn("", () => runOrder(a), "order", actionText(a));
+  const b = btn("", () => runOrder(a, plan), "order", label);
   b.disabled = !!reason;
   b.append(
-    el("strong", actionText(a)),
+    el("strong", label),
     el("small", parts.join(" · ")),
     el(
       "small",
@@ -692,6 +760,14 @@ function drawPanel() {
           (r.city ? " · " + t("level") + " " + r.city : ""),
       ),
     );
+    if (r.owner === 0) {
+      const enemies = neighbors[selected].filter(i => {
+        const unit = state.layers[era][i].army;
+        return unit && unit.owner !== r.owner;
+      });
+      if (enemies.length)
+        sheet.append(el("p", t("adjacentEnemies") + " · " + enemies.map(i => name(i)).join(", ")));
+    }
     if (panel === "build") sheet.append(buildingManager(r));
     if (r.army)
       sheet.append(
@@ -723,6 +799,20 @@ function drawPanel() {
       );
     sheet.append(tabs);
     const list = el("div", "", "orders");
+    const ownTroops = state.rules && panel === "army" && r.army?.owner === 0;
+    const nextAttack = ownTroops && plannedManeuver && availableFollowUp(state, plannedManeuver);
+    const followUp = nextAttack && nextAttack.e === era && nextAttack.i === selected ? nextAttack : undefined;
+    const plan = ownTroops && !followUp ? suggestManeuver(state, { e: era, i: selected }) : undefined;
+    if (followUp) {
+      list.append(el("strong", t("followUpAvailable")), actionButton(followUp));
+    } else if (plan) {
+      list.append(
+        el("p", t("maneuverPlan")
+          .replace("{via}", name(plan.move.to))
+          .replace("{target}", name(plan.attack.to))),
+        actionButton(plan.move, actionText(plan.move), plan),
+      );
+    }
     const orders = candidates(state, era, selected).sort(
       (a, b) =>
         Number(
@@ -734,6 +824,7 @@ function drawPanel() {
     );
     for (const a of orders) {
       if (a.kind === "upgrade") continue;
+      if (a.kind === "march" && (a.to === plan?.move.to || a.to === followUp?.to)) continue;
       if (
         heritage[a.kind] &&
         (era === 0 || !heritage[a.kind].grounds.includes(terrain[selected]))
@@ -747,6 +838,18 @@ function drawPanel() {
             : "army") === panel
       )
         list.append(actionButton(a));
+    }
+    if (panel === "army" && r.owner > 0) {
+      for (const i of neighbors[selected]) {
+        if (state.layers[era][i].army?.owner === 0)
+          list.append(
+            actionButton(
+              { kind: "march", e: era, i, to: selected },
+              t("attackFrom").replace("{region}", name(i)),
+            ),
+          );
+      }
+      if (!list.childElementCount) list.append(el("p", t("approachTarget")));
     }
     if (!list.childElementCount)
       list.append(el("p", t(panel === "army" ? "noArmy" : "ownership")));
@@ -789,11 +892,46 @@ function drawPanel() {
           rates[g] +
           ")",
       );
+    if (state.difficulty)
+      sheet.append(
+        el("p", t("capitalOre")
+          .replace("{mine}", name(terrain.indexOf("mine")))
+          .replace("{pass}", name(terrain.indexOf("pass")))),
+      );
     for (const f of state.factions.keys())
-      table(sheet, t(flags[f]), score(state, f).total + " " + t("score"));
+      showScore(sheet, f);
+    showVictoryThreats(sheet);
     if (state.factions[0].stand >= state.round)
       sheet.append(el("p", t("stand")));
   } else {
+    const continuation = plannedManeuver && availableFollowUp(state, plannedManeuver);
+    if (continuation) {
+      sheet.append(el("h3", t("followUpAvailable")));
+      sheet.append(btn(t(eraKeys[continuation.e]) + " · " + name(continuation.i) +
+        " → " + name(continuation.to), () => {
+        era = continuation.e;
+        selected = continuation.i;
+        panel = "army";
+        atlas.focus(selected);
+        sheet.scrollTop = 0;
+        draw();
+      }));
+    }
+    const losses = lastTurnLosses();
+    if (losses.length) {
+      sheet.append(el("h3", t("lostLastTurn")));
+      const lostRegions = el("div", "", "orders");
+      for (const { e, i, faction } of losses)
+        lostRegions.append(btn([t(eraKeys[e]), name(i), t(flags[faction])].join(" · "), () => {
+          era = e;
+          selected = i;
+          panel = "army";
+          atlas.focus(i);
+          sheet.scrollTop = 0;
+          draw();
+        }));
+      sheet.append(lostRegions);
+    }
     if (!state.log.length) sheet.append(el("p", t("empty")));
     for (const l of state.log.slice(-50).reverse())
       sheet.append(
@@ -899,9 +1037,10 @@ function persistMatch(
   opponentTime: number,
   crashCount: number,
   mayCreate: boolean,
+  maneuver?: Maneuver,
 ) {
-  const { opponents, round, winner } = recording.frames.at(-1)!.state;
-  const summary = { id, savedAt: Date.now(), opponents, round, winner };
+  const { opponents, round, winner, reason } = recording.frames.at(-1)!.state;
+  const summary = { id, savedAt: Date.now(), opponents, round, winner, reason };
   // Freeze the frame list now. Individual frames are immutable after recording.
   const snapshot = { ...recording, frames: recording.frames.slice() };
   return writeRecord(
@@ -912,6 +1051,7 @@ function persistMatch(
       replay: snapshot,
       era: areaEra,
       selected: areaIndex,
+      plannedManeuver: maneuver,
       playedMs: playTime,
       aiMs: opponentTime,
       crashes: crashCount,
@@ -926,6 +1066,7 @@ function storeMatch(manual = false, finish = false) {
     return Promise.resolve(false);
   const id = matchId;
   const recording = { ...replay, frames: replay.frames.slice() };
+  const maneuver = plannedManeuver && state.round - plannedManeuver.round <= 1 ? plannedManeuver : undefined;
   const areaEra = era,
     areaIndex = selected,
     playTime = playedMs,
@@ -944,6 +1085,7 @@ function storeMatch(manual = false, finish = false) {
         opponentTime,
         crashCount,
         !finish && !exists,
+        maneuver,
       );
       if (id === matchId) {
         hasSlot = true;
@@ -974,10 +1116,12 @@ async function saveMatchManually() {
   }
 }
 
-function finishMatch() {
+async function finishMatch() {
+  if (hasSlot || manualSavePending || autosaveInFlight) {
+    open("savingResult");
+    await storeMatch(false, true);
+  }
   open("result");
-  if (hasSlot || manualSavePending || autosaveInFlight)
-    void storeMatch(false, true);
 }
 
 let autosaveClock = performance.now();
@@ -992,7 +1136,7 @@ function tickAutosave() {
   const now = performance.now();
   if (
     started &&
-    state.winner === null &&
+    !isFinished(state) &&
     screen === "game" &&
     wasVisible &&
     preferences.savesEnabled &&
@@ -1003,7 +1147,7 @@ function tickAutosave() {
   autosaveClock = now;
   if (
     started &&
-    state.winner === null &&
+    !isFinished(state) &&
     screen === "game" &&
     !document.hidden &&
     !playback &&
@@ -1024,7 +1168,7 @@ window.setInterval(tickAutosave, 250);
 
 function matchDescription(record: MatchSummary | ReplaySummary) {
   const status =
-    record.winner === null
+    !isFinished(record)
       ? t("inProgress")
       : t(record.winner === 0 ? "win" : "lose");
   const when = new Intl.DateTimeFormat(lang, {
@@ -1051,6 +1195,7 @@ async function loadMatch(id: string) {
     const match = await getRecord("matches", id);
     if (!match) throw new Error("Match unavailable");
     replay = match.replay;
+    plannedManeuver = match.plannedManeuver;
     state = restoreState(replay);
     matchId = id;
     hasSlot = true;
@@ -1065,7 +1210,7 @@ async function loadMatch(id: string) {
     activeSince = performance.now();
     resetAutosave();
     atlas.overview();
-    open(state.winner === null ? "game" : "result");
+    open(!isFinished(state) ? "game" : "result");
   } catch {
     toast(t("libraryError"));
   }
@@ -1088,11 +1233,11 @@ function drawLibrary(box: HTMLElement, collection: "matches" | "replays") {
     const actions = el("div", "", "library-actions");
     if (matches) {
       actions.append(
-        btn(t(item.winner === null ? "resume" : "results"), () => {
+        btn(t(!isFinished(item) ? "resume" : "results"), () => {
           const load = () => {
             void loadMatch(item.id);
           };
-          if (started && state.winner === null)
+          if (started && !isFinished(state))
             askConfirm(t("leaveMatch"), load);
           else load();
         }),
@@ -1153,14 +1298,15 @@ async function archiveReplay(recording: Replay, label?: string) {
   if (archiving) return;
   archiving = true;
   try {
-    const { opponents, round, winner } = recording.frames.at(-1)!.state;
-    if (winner === null) throw new Error("The match is unfinished");
+    const { opponents, round, winner, reason } = recording.frames.at(-1)!.state;
+    if (!isFinished({ winner, reason })) throw new Error("The match is unfinished");
     const summary = {
       id: crypto.randomUUID(),
       savedAt: Date.now(),
       opponents,
       round,
       winner,
+      reason,
       label,
     };
     await writeRecord("replays", summary, { ...summary, replay: recording });
@@ -1259,7 +1405,7 @@ function updateReplayControls() {
       " · " +
       orderTitle(order.action, displayState) +
       (order.outcome ? " · " + t(order.outcome) : "")
-    : snapshot.winner !== null
+    : isFinished(snapshot)
       ? t("results")
       : index
         ? t("roundStart")
@@ -1439,7 +1585,8 @@ function draw() {
           " · " +
           (playback
             ? t("opponentTurn")
-            : state.ap + "/" + actionsPerTurn(state.opponents) + " " + t("ap")),
+            : state.ap + "/" + actionsPerTurn(state.opponents) + " " + t("ap")) +
+          (state.rules ? " · " + t("score") + " " + score(state, 0).total + "/" + scoreTarget(state.opponents) : ""),
         "counter",
       ),
       btn("☰", () => open("pause"), "icon", t("menu")),
@@ -1480,14 +1627,14 @@ function draw() {
     );
     if (started)
       button(
-        "resume",
-        () => open(state.winner === null ? "game" : "result"),
+        isFinished(state) ? "results" : "resume",
+        () => open(isFinished(state) ? "result" : "game"),
         "primary",
       );
     const newButton = btn(
       t("new"),
       () => {
-        if (started && state.winner === null)
+        if (started && !isFinished(state))
           askConfirm(t("overwrite"), () => open("setup"));
         else open("setup");
       },
@@ -1512,6 +1659,13 @@ function draw() {
     title(t("new"));
     box.append(
       choice(
+        t("difficulty"),
+        difficulties,
+        difficultyChoice,
+        (level) => t(level),
+        (level) => { difficultyChoice = level; },
+      ),
+      choice(
         t("opponents"),
         [1, 2, 3] as const,
         opponentChoice,
@@ -1532,6 +1686,7 @@ function draw() {
           t("ap"),
       ),
     );
+    box.append(el("p", t("victoryGoal").replace("{goal}", String(scoreTarget(opponentChoice)))));
     const startButton = btn(t("startMatch"), () => void start(), "primary");
     startButton.disabled = creatingMatch || matchList.length >= libraryLimit;
     box.append(startButton);
@@ -1618,7 +1773,10 @@ function draw() {
     title(t("help"));
     box.append(
       el("small", guide + 1 + " / 5"),
-      el("p", t("guide" + guide).replace("{target}", String(dominationTarget))),
+      el("p", t(state.rules && (guide === 0 || guide === 4) ? "victoryGuide" + guide : "guide" + guide)
+        .replace("{target}", String(dominationTarget))
+        .replace("{goal}", String(scoreTarget(state.opponents)))
+        .replace("{round}", String(maxRounds))),
     );
     button(
       guide === 4 ? "close" : "next",
@@ -1629,15 +1787,23 @@ function draw() {
       "primary",
     );
     button("skip", () => open(returnTo));
+  } else if (screen === "savingResult") {
+    title(t("savingResult"));
   } else if (screen === "turn") {
     title(t("turnAsk"));
+    if (state.rules)
+      box.append(el("p", t("turnGoal").replace("{points}", String(score(state, 0).total))
+        .replace("{goal}", String(scoreTarget(state.opponents)))));
+    showVictoryThreats(box);
     button("confirm", end, "primary");
     button("back", () => open("game"));
   } else {
     title(t(state.winner === 0 ? "win" : "lose"));
-    box.append(el("p", t(state.reason)));
+    if (state.winner !== null)
+      box.append(el("p", t("champion").replace("{faction}", t(flags[state.winner]))));
+    box.append(el("p", t(state.reason).replace("{goal}", String(scoreTarget(state.opponents)))));
     for (const f of state.factions.keys())
-      table(box, t(flags[f]), String(score(state, f).total));
+      showScore(box, f);
     button("watchReplay", () => openReplay(replay, "result"), "primary");
     if (preferences.savesEnabled)
       button("saveMatch", () => void saveMatchManually());

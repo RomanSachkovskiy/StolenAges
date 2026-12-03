@@ -77,8 +77,9 @@ describe("match rules", () => {
     execute(s, { kind: "march", e: 0, i: 1, to: 2 });
     expect(s.layers[0][1].army).toBe(null);
   });
-  it("ends immediately on elimination and checks territorial victory after income", () => {
+  it("retains prior elimination and territorial victory for draft saves", () => {
     const s = newGame(0);
+    delete s.rules;
     for (const r of s.layers.flat())
       if (r.owner === 0) {
         r.owner = 1;
@@ -88,6 +89,7 @@ describe("match rules", () => {
     execute(s, { kind: "tower", e: 0, i: 0 });
     expect(s.reason).toBe("eliminated");
     const d = newGame(1);
+    delete d.rules;
     for (const layer of d.layers) for (const r of layer) r.owner = 0;
     endTurn(d);
     expect(d.reason).toBe("domination");

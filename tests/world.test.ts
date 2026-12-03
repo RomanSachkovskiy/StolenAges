@@ -3,6 +3,7 @@ import {
   actionsPerTurn,
   factionCapitals,
   maxRounds,
+  isFinished,
   neighbors,
   newGame,
 } from "../src/world";
@@ -62,11 +63,11 @@ it.each([1, 2, 3] as const)(
   (opponents) => {
     for (let seed = 0; seed < 100; seed++) {
       const s = newGame(seed, opponents);
-      for (let turn = 0; turn < maxRounds && s.winner === null; turn++) {
+      for (let turn = 0; turn < maxRounds && !isFinished(s); turn++) {
         ai(s);
         endTurn(s);
       }
-      expect(s.winner).not.toBeNull();
+      expect(isFinished(s)).toBe(true);
       expect(s.round).toBeLessThanOrEqual(maxRounds);
     }
   },

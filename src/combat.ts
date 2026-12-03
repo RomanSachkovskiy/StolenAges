@@ -1,4 +1,5 @@
 import {
+  currentRules,
   factionCapitals,
   goods,
   roll,
@@ -15,6 +16,8 @@ import {
   heritageEras,
   invalid,
 } from "./rules";
+import { resolveVictory } from "./victory";
+
 export function powers(s: State, a: Action) {
   const army = s.layers[a.e][a.i].army!,
     j = a.to!,
@@ -35,6 +38,7 @@ export function powers(s: State, a: Action) {
   const wall = buildingLevel(t, "wall");
   const defense =
     6 +
+    (s.difficulty && d ? 2 : 0) +
     2 * ((d?.level ?? 1) - 1) +
     (d?.kind === "infantry" && ["forest", "pass"].includes(terrain[j])
       ? 2
@@ -58,7 +62,29 @@ export function hostile(s: State, a: Action) {
     (!!t.army && t.army.owner !== s.active)
   );
 }
-function march(s: State, a: Action) {
+function battleDamage(hit: number, defense: number) {
+  return hit >= defense
+    ? Math.max(1, Math.ceil(defense / 4))
+    : Math.ceil((defense - hit) / 2) + 2;
+}
+
+export function attackForecast(s: State, a: Action) {
+  const { attack, defense } = powers(s, a);
+  const hp = s.layers[a.e][a.i].army!.hp;
+  let minLoss = Infinity, maxLoss = 0, canCapture = false, alwaysCapture = true;
+  const maxHit = Math.round(attack * (0.9 + (1 - 2 ** -32) * 0.2));
+  for (let hit = Math.round(attack * 0.9); hit <= maxHit; hit++) {
+    const loss = battleDamage(hit, defense);
+    minLoss = Math.min(minLoss, loss);
+    maxLoss = Math.max(maxLoss, loss);
+    const capture = hit >= defense && hp > loss;
+    canCapture ||= capture;
+    alwaysCapture &&= capture;
+  }
+  return { attack, defense, minLoss, maxLoss, hp, canCapture, alwaysCapture };
+}
+
+function march(s: State, a: Action, battleRoll: (s: State) => number) {
   const layer = s.layers[a.e],
     r = layer[a.i],
     t = layer[a.to!],
@@ -68,11 +94,8 @@ function march(s: State, a: Action) {
   let outcome = "moved";
   if (hostile(s, a)) {
     const { attack, defense } = powers(s, a),
-      hit = Math.round(attack * (0.9 + roll(s) * 0.2));
-    army.hp -=
-      hit >= defense
-        ? Math.max(1, Math.ceil(defense / 4))
-        : Math.ceil((defense - hit) / 2) + 2;
+      hit = Math.round(attack * (0.9 + battleRoll(s) * 0.2));
+    army.hp -= battleDamage(hit, defense);
     if (army.hp <= 0) {
       r.army = null;
       return "destroyed";
@@ -99,7 +122,36 @@ function march(s: State, a: Action) {
   r.army = null;
   return outcome;
 }
+function resolveElimination(s: State, battleWinner: number) {
+  const survivors: number[] = [];
+  for (let faction = 0; faction < s.factions.length; faction++) {
+    if (hasHoldings(s, faction)) {
+      survivors.push(faction);
+      continue;
+    }
+    // Release ordinary provinces so they cannot fund a new outpost after elimination.
+    for (const layer of s.layers)
+      for (const region of layer)
+        if (region.owner === faction) region.owner = -1;
+  }
+  if (survivors.length === 1 || !survivors.includes(0)) {
+    s.reason = "eliminated";
+    s.winner = survivors.includes(battleWinner) ? battleWinner : survivors[0];
+  }
+}
+
+// Inspect a possible order using only public information. Combat uses the highest
+// possible roll, while the actual match and its random stream stay untouched.
+export function previewOrder(s: State, a: Action): State | null {
+  const projection = structuredClone(s);
+  return applyOrder(projection, a, () => 1 - 2 ** -32) ? null : projection;
+}
+
 export function execute(s: State, a: Action) {
+  return applyOrder(s, a, roll);
+}
+
+function applyOrder(s: State, a: Action, battleRoll: (s: State) => number) {
   const error = invalid(s, a);
   if (error) return error;
   const f = s.active,
@@ -108,8 +160,10 @@ export function execute(s: State, a: Action) {
     price = cost(s, a);
   for (const g of goods) p.stock[g] -= price[g] ?? 0;
   s.ap -= actionPoints(a.kind);
+  const target = a.kind === "march" ? s.layers[a.e][a.to!] : undefined;
+  const defender = target?.army?.owner ?? target?.owner ?? -1;
   let outcome = "";
-  if (a.kind === "march") outcome = march(s, a);
+  if (a.kind === "march") outcome = march(s, a, battleRoll);
   else if (a.kind === "train") r.army!.level++;
   else if (["infantry", "ranged"].includes(a.kind))
     r.army = {
@@ -130,7 +184,12 @@ export function execute(s: State, a: Action) {
       if (t.siege && layer[t.siege.from].army?.owner !== t.siege.owner)
         t.siege = null;
   s.log.push({ round: s.round, f, action: { ...a }, outcome });
-  if (!hasHoldings(s, 0)) {
+  if (s.rules === currentRules) {
+    resolveVictory(s);
+  } else if (s.difficulty) {
+    if (outcome === "captured" || outcome === "destroyed" || !hasHoldings(s, 0))
+      resolveElimination(s, outcome === "destroyed" ? defender : f);
+  } else if (!hasHoldings(s, 0)) {
     s.reason = "eliminated";
     s.winner = s.active || 1;
   }

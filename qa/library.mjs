@@ -95,10 +95,12 @@ try {
       await button("Назад").click();
       await button("Продолжить").click();
     };
-    const start = async (opponents) => {
+    const start = async (opponents, difficulty = "hard") => {
       await button("Новая партия").click();
       if (await button("Подтвердить").isVisible()) await confirm();
+      await select("Сложность").selectOption(difficulty);
       await select("Соперники").selectOption(String(opponents));
+      if (opponents === 3 && width > 400) await screenshot(page, "difficulty");
       await button("Начать партию").click();
       await button("Пропустить").click();
     };
@@ -107,7 +109,7 @@ try {
       await confirm();
       await button("Пропустить показ").click();
     };
-    await start(1);
+    await start(1, width > 400 ? "normal" : "easy");
     await expect(counter).toContainText("3/3");
     await settingsFromGame();
     await expect(select("Сохранять партии")).toHaveValue("false");
@@ -164,13 +166,17 @@ try {
     await expect(counter).toContainText("2/18");
 
     for (let round = 2; round <= 18; round++) {
+      await expect(button("Завершить ход").or(button("Посмотреть реплей"))).toBeVisible();
       if (await button("Посмотреть реплей").isVisible()) break;
       await end();
     }
     await expect(button("Посмотреть реплей")).toBeVisible();
     await expect
-      .poll(async () => (await savedData(page))[0].winner)
-      .not.toBeNull();
+      .poll(async () => {
+        const match = (await savedData(page))[0];
+        return match.winner !== null || match.reason === "playerEliminated";
+      })
+      .toBe(true);
     await button("Посмотреть реплей").click();
     const speed = select("Скорость реплея");
     expect(
@@ -271,6 +277,64 @@ try {
     await context.close();
     console.log("Save and replay libraries passed at " + width + "×" + height);
   }
+  const { context, page, errors } = await session(1366, 768);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await button("Новая партия").click();
+  await expect(page.getByLabel("Сложность")).toHaveValue("hard");
+  await page.getByLabel("Соперники").selectOption("3");
+  await button("Начать партию").click();
+  await button("Пропустить").click();
+  await button("Действия").click();
+  await button("Дозорная башня").click();
+  await page.getByLabel("Регион", { exact: true }).selectOption({ label: "Солнечная нива" });
+  await button("Войска").click();
+  const attack = button("Атаковать из области «Златоград»");
+  await expect(attack).toBeEnabled();
+  await expect(attack).toContainText("Потеря здоровья");
+  await attack.click();
+  await expect(page.locator(".counter")).toContainText("6/8");
+  await button("Закрыть").click();
+  for (let round = 1; round <= 18; round++) {
+    if (await button("Посмотреть реплей").isVisible()) break;
+    await button("Завершить ход").click();
+    await button("Подтвердить").click();
+    await button("Пропустить показ").click();
+  }
+  await expect(button("Посмотреть реплей")).toBeVisible();
+  expect(errors).toEqual([]);
+  await context.close();
+
+  const saved = await session(390, 844);
+  const control = (name) => saved.page.getByRole("button", { name, exact: true });
+  await control("Настройки").click();
+  await saved.page.getByLabel("Сохранять партии").selectOption("true");
+  await control("Назад").click();
+  await control("Новая партия").click();
+  await saved.page.getByLabel("Соперники").selectOption("1");
+  await control("Начать партию").click();
+  await control("Пропустить").click();
+  await control("Действия").click();
+  await control("Войска").click();
+  await expect(saved.page.getByText(/^Манёвр на два хода/)).toBeVisible();
+  await control("Марш → Ясенев бор").click();
+  await control("Меню").click();
+  await control("Сохранить партию").click();
+  await expect(saved.page.locator("output")).toContainText("Партия сохранена");
+  await saved.page.reload();
+  await control("Сохранённые партии").click();
+  await control("Продолжить").click();
+  await expect(saved.page.locator(".counter")).toContainText("2/3");
+  await control("Завершить ход").click();
+  await control("Подтвердить").click();
+  await control("Пропустить показ").click();
+  await control("Журнал").click();
+  await control("Прошлое · Ясенев бор → Медная гряда").click();
+  await expect(saved.page.getByText("Продолжение манёвра доступно", { exact: true })).toBeVisible();
+  await control("Атака → Медная гряда").click();
+  await expect(saved.page.locator(".counter")).toContainText("2/3");
+  expect(saved.errors).toEqual([]);
+  await saved.context.close();
+  console.log("Saved maneuver resumed and completed with two paid orders");
 } finally {
   await browser.close();
 }

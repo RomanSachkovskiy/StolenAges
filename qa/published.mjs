@@ -14,6 +14,7 @@ try {
     await page
       .getByRole("button", { name: "Новая партия", exact: true })
       .click({ timeout: 3000 });
+    await expect(page.getByLabel("Сложность")).toHaveValue("hard");
     await page
       .getByRole("button", { name: "Начать партию", exact: true })
       .click();

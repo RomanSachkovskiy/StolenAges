@@ -123,8 +123,22 @@ export interface Entry {
   action: Action;
   outcome: string;
 }
+export const difficulties = ["easy", "normal", "hard"] as const;
+export type Difficulty = (typeof difficulties)[number];
+export const currentRules = "victory-0.4";
+
+export function scoreTarget(opponents: OpponentCount) {
+  return ({ 1: 77, 2: 65, 3: 60 } as const)[opponents];
+}
+
+export function isFinished(state: { winner: number | null; reason?: string }) {
+  return state.winner !== null || state.reason === "playerEliminated";
+}
+
 export interface State {
+  rules?: typeof currentRules;
   version: 3;
+  difficulty?: Difficulty; // Absent in v0.3 saves.
   opponents: OpponentCount;
   seed: number;
   rng: number;
@@ -140,10 +154,13 @@ export interface State {
 export function newGame(
   seed: number,
   opponents: OpponentCount = defaultOpponents,
+  difficulty: Difficulty = "hard",
 ): State {
   return {
     version: 3,
+    rules: currentRules,
     opponents,
+    difficulty,
     seed,
     rng: seed >>> 0,
     round: 1,
