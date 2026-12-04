@@ -119,7 +119,7 @@ describe("heritage", () => {
         ["farm", "outpost", "wall", "tower", "barracks"],
         3,
       );
-      install(s.layers[1][4], ["outpost", "wall", "tower", "barracks"], 3);
+      install(s.layers[1][4], ["outpost", "farm", "tower", "barracks"], 3);
       s.factions[faction].stock = { food: 0, wood: 4, ore: 3, energy: 0 };
       s.factions[faction].tech = [...techs];
       ai(s);

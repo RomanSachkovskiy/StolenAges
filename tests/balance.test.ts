@@ -14,7 +14,7 @@ for (const difficulty of difficulties) {
       expect(state.ap).toBe(budget);
       const remaining = state.factions.map(() => budget);
       const check: NonNullable<Parameters<typeof ai>[1]> = (entry, snapshot) => {
-        remaining[entry.f] -= actionPoints(entry.action.kind);
+        remaining[entry.f] -= actionPoints(entry.action.kind, entry.action.path);
         expect(snapshot.ap).toBe(remaining[entry.f]);
       };
       ai(state, check);
@@ -25,7 +25,7 @@ for (const difficulty of difficulties) {
 
 it("lets a garrison and a tower hold a border against a basic attack", () => {
   const match = newGame(10);
-  expect(match.difficulty).toBe("hard");
+  expect(match.difficulty).toBe("normal");
   const area = match.layers[0][1];
   area.owner = 1;
   area.city = 0;

@@ -2,6 +2,7 @@ import { chromium, expect } from "@playwright/test";
 import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
+const { version } = JSON.parse(await readFile("package.json", "utf8"));
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM_PATH || undefined,
   args: ["--no-sandbox"],
@@ -66,9 +67,10 @@ try {
     const zoom = async () =>
       parseInt(await page.locator(".scaleLabel").textContent());
     await page.goto("https://atlas.test/StolenAges/");
+    await expect(page.getByText("Версия " + version, { exact: true })).toBeVisible();
     await expect(button("Продолжить")).toHaveCount(0);
     await button("Новая партия").click();
-    await expect(page.getByLabel("Сложность")).toHaveValue("hard");
+    await expect(page.getByLabel("Сложность")).toHaveValue("normal");
     await expect(page.getByLabel("Соперники")).toHaveValue("2");
     if (width === 1920) await capture(page, "opponent-count");
     await button("Начать партию").click();
@@ -76,6 +78,7 @@ try {
     await expect(counter).toContainText("1/18");
     await expect(page.locator(".scaleLabel")).toHaveText(/\d+%/);
     await button("Запасы").click();
+    await expect(page.getByText("Ожидаемый резерв", { exact: true })).toBeVisible();
     const standings = page.locator("details").filter({ hasText: "Города и поселения" });
     await expect(standings).toHaveCount(3);
     await standings.first().locator("summary").click();
@@ -223,6 +226,7 @@ try {
     ).toBe("high");
     await page.reload();
     await expect(button("New game")).toBeVisible();
+    await expect(page.getByText("Version " + version, { exact: true })).toBeVisible();
     await expect(button("Continue")).toHaveCount(0);
     await button("New game").click();
     await button("Start match").click();

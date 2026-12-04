@@ -60,7 +60,7 @@ it("resolves a reproducible attack and retreat", () => {
 import { ai, endTurn } from "../src/round";
 it.each([1, 2, 3] as const)(
   "finishes 100 seeded simulations with %i opponents",
-  (opponents) => {
+  async (opponents) => {
     for (let seed = 0; seed < 100; seed++) {
       const s = newGame(seed, opponents);
       for (let turn = 0; turn < maxRounds && !isFinished(s); turn++) {
@@ -69,6 +69,8 @@ it.each([1, 2, 3] as const)(
       }
       expect(isFinished(s)).toBe(true);
       expect(s.round).toBeLessThanOrEqual(maxRounds);
+      // Let Vitest deliver task updates during a long deterministic run.
+      if (seed % 10 === 9) await new Promise<void>(resolve => setImmediate(resolve));
     }
   },
   120000,

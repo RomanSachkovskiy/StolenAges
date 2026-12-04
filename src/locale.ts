@@ -2,6 +2,18 @@ import { regions } from "./geography";
 
 export type Lang = "ru" | "en";
 const dictionary: Record<string, string> = {
+  reserveIncome: "Ожидаемый резерв|Expected reserve",
+  version: "Версия|Version",
+  sendUnit: "Отправить отряд|Send a unit",
+  chooseUnit: "Отряд|Unit",
+  recommendedUnit: "Рекомендуется|Recommended",
+  confirmMovement: "Подтвердить приказ|Confirm order",
+  noUnitsInEra: "В этой эпохе у вас нет отрядов.|You have no units in this era.",
+  firstLeg: "Цель этого приказа — «{region}». Конечная цель маршрута — «{goal}».|This order targets {region}. The full route leads to {goal}.",
+  occupyNeutral: "Отряд займёт нейтральную область.|The unit will claim the neutral region.",
+  breakthrough: "Прорыв|Breakthrough",
+  invalidPath: "Путь должен проходить через 1–3 соседние области без повторений.|The path must visit 1–3 adjacent regions without repetition.",
+  blockedPath: "Проход закрыт отрядом или укреплённой вражеской областью.|A unit or fortified enemy region blocks the path.",
   route: "Маршрут до региона|Plan route to region",
   noRoute: "Нет доступного пути|No available route",
   defense: "защита|defense",
@@ -252,6 +264,8 @@ const dictionary: Record<string, string> = {
   replaySaved: "Реплей добавлен в архив|Replay added to the archive",
   invalidReplay:
     "Файл повреждён или формат реплея не поддерживается.|The replay file is invalid or uses an unsupported format.",
+  resumeReplay: "Продолжить реплей|Resume replay",
+  replayTime: "Позиция в реплее|Replay position",
   replaySpeed: "Скорость реплея|Replay speed",
   roundStart: "Начало раунда|Start of round",
   replayStart: "Начало партии|Start of match",
@@ -268,6 +282,7 @@ const dictionary: Record<string, string> = {
     "Чтобы выиграть по очкам, к концу раунда {round} опередите каждого соперника. Владения и развитые города во всех трёх эпохах дают очки. Запасы и очки действий общие.|To win on points, lead every rival at the end of round {round}. Holdings and developed towns in each era score points. Resources and action points are shared across eras.",
   guide1:
     "Для расширения выберите нейтральную область рядом со своей и постройте аванпост. Угрожаемую границу можно укрепить башней и перебросить на неё отряд.|To expand, select neutral land next to your holdings and build an outpost. To hold a threatened border, build a watchtower and move a unit there.",
+  balanceGuide3: "Выберите нейтральную или вражескую область и нажмите «Отправить отряд». Перед подтверждением игра покажет путь, стоимость в очках действий и прогноз боя. Нейтральную область также можно присоединить аванпостом.|Select a neutral or enemy region and choose Send a unit. Before confirming, check the route, action cost and combat forecast. You can also claim a neutral region with an outpost.",
   guide2:
     "Эхо связывает одну область в разных эпохах. Постройте ферму на полях в прошлом, чтобы открыть оросительный узел и усилить доход в поздней эпохе. Область должна принадлежать вам в обеих эпохах.|Echo links the same area across eras. Build a farm on farmland in the Past to unlock an irrigation hub and increase income in a later era. You must control the area in both eras.",
   guide3:

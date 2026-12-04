@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { previewOrder } from "../src/combat";
 import { score } from "../src/victory";
 import { victoryThreats } from "../src/victory-preview";
-import { newGame, scoreTarget } from "../src/world";
+import { newGame, priorVictoryRules, scoreTarget } from "../src/world";
 
 it("identifies a legal scoring order using its net score after paying the cost", () => {
   const match = newGame(7, 3);
@@ -42,4 +42,24 @@ it("warns about the last holding even when rivals are far from the score target"
   expect(victoryThreats(s)).toEqual([]);
   delete s.rules;
   expect(victoryThreats(s)).toEqual([]);
+});
+
+it("shows a real breakthrough threat and suppresses a capture the opening policy forbids", () => {
+  const match = newGame(23, 2, "easy");
+  for (const layer of match.layers) {
+    for (const region of layer) {
+      if (region.owner === 0) region.owner = -1;
+      region.army = null;
+    }
+  }
+  match.layers[0][1].owner = 0;
+  match.layers[0][3].army = { owner: 1, kind: "ranged", hp: 10, level: 4, moves: 1 };
+  expect(victoryThreats(match)).toEqual([]);
+  match.round = 6;
+  expect(victoryThreats(match)[0]).toMatchObject({
+    faction: 1, action: { e: 0, i: 3, kind: "breakthrough", path: [2, 1], to: 1 },
+    reason: "playerEliminated",
+  });
+  match.rules = priorVictoryRules;
+  expect(victoryThreats(match)).toEqual([]);
 });

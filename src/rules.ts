@@ -3,6 +3,9 @@ import {
   isCapital,
   isFinished,
   currentRules,
+  usesScoreVictory,
+  isMovement,
+  isBreakthroughPath,
   costs,
   goods,
   neighbors,
@@ -15,6 +18,7 @@ import {
   type Action,
   type Cost,
   type Good,
+  type Stock,
 } from "./world";
 export const product: Record<string, Good> = {
   farm: "food",
@@ -46,8 +50,26 @@ export function buildingLevel(r: Region, kind: string) {
   return building?.level ?? 0;
 }
 
-export function actionPoints(kind: string) {
+export function actionPoints(kind: string, path?: readonly number[]) {
+  if (kind === "breakthrough") return path?.length ?? 1;
   return kind === "demolish" ? 0 : 1;
+}
+
+export function canCross(s: State, e: number, i: number) {
+  const region = s.layers[e]?.[i];
+  if (!region || region.army) return false;
+  if (region.owner < 0 || region.owner === s.active) return true;
+  return !region.city && !region.structures.some(item =>
+    item && ["tower", "wall", "fortifiedBridge"].includes(item.kind)
+  );
+}
+
+export function canEmergencyRecruit(s: State, faction: number) {
+  if (s.rules !== currentRules) return false;
+  return !s.layers.some(layer => layer.some((area, i) =>
+    area.army?.owner === faction ||
+    (area.owner === faction && !area.army && (isCapital(s, i) || buildingLevel(area, "barracks") > 0))
+  ));
 }
 
 export function hasHoldings(
@@ -157,7 +179,12 @@ export function invalid(s: State, a: Action): string {
     f = s.active,
     r = s.layers[e]?.[i];
   if (!r || isFinished(s)) return "ended";
-  if (s.ap < actionPoints(k)) return "noAP";
+  if (a.path !== undefined && k !== "breakthrough") return "invalidPath";
+  if (k === "breakthrough") {
+    if (s.rules !== currentRules) return "unknown";
+    if (!isBreakthroughPath(i, to, a.path)) return "invalidPath";
+  }
+  if (s.ap < actionPoints(k, a.path)) return "noAP";
   if (
     ![
       ...buildings,
@@ -167,6 +194,7 @@ export function invalid(s: State, a: Action): string {
       "ranged",
       "train",
       "march",
+      "breakthrough",
       "upgrade",
       "demolish",
     ].includes(k)
@@ -175,11 +203,13 @@ export function invalid(s: State, a: Action): string {
   const own = r.owner === f,
     p = s.factions[f],
     army = r.army;
-  if (k === "march" || k === "train") {
+  if (isMovement(a) || k === "train") {
     if (army?.owner !== f) return "noArmy";
     if (k === "train" && army.level >= 4) return "maximum";
-    if (k === "march") {
-      if (to === undefined || !neighbors[i].includes(to)) return "adjacent";
+    if (isMovement(a)) {
+      if (to === undefined || (k === "march" && !neighbors[i].includes(to))) return "adjacent";
+      if (k === "breakthrough" && a.path!.slice(0, -1).some(n => !canCross(s, e, n)))
+        return "blockedPath";
       if (s.layers[e][to].army?.owner === f) return "occupied";
       if (!army.moves && !(p.tech.includes("logistics") && p.extraMarch))
         return "spent";
@@ -193,7 +223,7 @@ export function invalid(s: State, a: Action): string {
     const item = a.slot === undefined ? null : r.structures[a.slot];
     if (!item || item.kind !== a.building) return "missingBuilding";
     if (k === "demolish") {
-      return s.rules !== currentRules && item.kind === "outpost" &&
+      return !usesScoreVictory(s.rules) && item.kind === "outpost" &&
         item.pending !== "build" &&
         !hasHoldings(s, f, r)
         ? "lastOutpost"
@@ -225,8 +255,8 @@ export function invalid(s: State, a: Action): string {
     if (r.city >= (isCapital(s, i) ? 4 : 3)) return "maximum";
   }
   if (["infantry", "ranged"].includes(k)) {
-    if (!isCapital(s, i) && !buildingLevel(r, "barracks"))
-      return "needBarracks";
+    if (!isCapital(s, i) && !buildingLevel(r, "barracks") &&
+        !(k === "infantry" && canEmergencyRecruit(s, f))) return "needBarracks";
     if (army) return "occupied";
     if (
       s.layers.flat().filter((x) => x.army?.owner === f).length >=
@@ -347,11 +377,31 @@ export function income(s: State, f: number) {
       total[primary(i, e)] += echoIncome(s, e, i);
     }),
   );
-  if (s.difficulty && controlsCapital && total.ore === 0 && s.factions[f].stock.ore < 3)
+  if (s.rules !== currentRules && s.difficulty && controlsCapital && total.ore === 0 && s.factions[f].stock.ore < 3)
     total.ore = 1;
   total.food -= Math.ceil(armies / 2);
   return total;
 }
+const reserveFloors = {
+  easy: { food: 4, wood: 3, ore: 2 },
+  normal: { food: 3, wood: 2, ore: 1 },
+  hard: { food: 3, wood: 2, ore: 0 },
+} as const;
+
+export function reserveIncome(s: State, f: number, gains: Stock): Stock {
+  const grant = { food: 0, wood: 0, ore: 0, energy: 0 };
+  if (s.rules !== currentRules || !s.difficulty) return grant;
+  const land = s.layers.reduce((n, layer) => n + layer.filter(r => r.owner === f).length, 0);
+  if (!land) return grant;
+  const relief = f === 0 && s.difficulty === "easy" && land < (s.playerTurnStartLand ?? land);
+  const floor = relief ? { food: 5, wood: 4, ore: 2 } : reserveFloors[s.difficulty];
+  for (const resource of ["food", "wood", "ore"] as const) {
+    const afterUpkeep = Math.max(0, s.factions[f].stock[resource] + gains[resource]);
+    grant[resource] = Math.max(0, floor[resource] - afterUpkeep);
+  }
+  return grant;
+}
+
 export function finishConstruction(r: Region) {
   for (const item of r.structures) {
     if (!item?.pending) continue;
@@ -365,7 +415,8 @@ export function economy(s: State) {
   s.factions.forEach((p, f) => {
     const gains = income(s, f);
     p.hungry = p.stock.food + gains.food < 0;
-    for (const g of goods) p.stock[g] = Math.max(0, p.stock[g] + gains[g]);
+    const reserve = reserveIncome(s, f, gains);
+    for (const g of goods) p.stock[g] = Math.max(0, p.stock[g] + gains[g]) + reserve[g];
     p.extraMarch = true;
   });
 }

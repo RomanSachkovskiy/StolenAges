@@ -7,7 +7,7 @@ import {
   restoreState,
 } from "../src/replay";
 import { ai, endTurn, resolveTurn, score } from "../src/round";
-import { maxRounds, newGame } from "../src/world";
+import { isFinished, maxRounds, newGame, priorVictoryRules } from "../src/world";
 
 it("restores game state and the full journal before and after the opponent display", () => {
   const match = newGame(12, 3);
@@ -66,6 +66,8 @@ it.each([
   const start = newGame(71, opponents);
   delete start.difficulty;
   delete start.rules;
+  delete start.playerTurnStartLand;
+  delete start.playerCapturesThisRound;
   const state = restoreState(newReplay(start));
   while (state.winner === null) {
     ai(state);
@@ -82,6 +84,8 @@ it.each([
 ] as const)("continues the earlier 0.4 draft at $difficulty", ({ opponents, difficulty, rng, scores }) => {
   const match = newGame(71, opponents, difficulty);
   delete match.rules;
+  delete match.playerTurnStartLand;
+  delete match.playerCapturesThisRound;
   const state = restoreState(newReplay(match));
   while (state.winner === null) {
     ai(state);
@@ -126,8 +130,72 @@ it("validates the victory reason against the recorded rules", () => {
   }
   terminal.reason = "domination";
   expect(() => parseReplay(JSON.stringify(replay))).toThrow();
-  for (const { state } of replay.frames) delete state.rules;
+  for (const { state } of replay.frames) {
+    delete state.rules;
+    delete state.playerTurnStartLand;
+    delete state.playerCapturesThisRound;
+  }
   expect(parseReplay(JSON.stringify(replay))).toEqual(replay);
   terminal.reason = "scoreTarget";
   expect(() => parseReplay(JSON.stringify(replay))).toThrow();
+});
+
+it.each([
+  { opponents: 1, difficulty: "easy", rng: 3667417028, scores: [67, 43] },
+  { opponents: 2, difficulty: "normal", rng: 2372574841, scores: [30, 45, 42] },
+  { opponents: 3, difficulty: "hard", rng: 3446635660, scores: [41, 26, 50, 46] },
+] as const)("continues published 0.4.0 saves at $difficulty", ({ opponents, difficulty, rng, scores }) => {
+  // Outcomes captured from the published v0.4.0 engine at 704dd97.
+  const match = newGame(71, opponents, difficulty);
+  match.rules = priorVictoryRules;
+  delete match.playerTurnStartLand;
+  delete match.playerCapturesThisRound;
+  const state = restoreState(newReplay(match));
+  while (!isFinished(state)) {
+    ai(state);
+    if (!isFinished(state)) endTurn(state);
+  }
+  expect(state.rng).toBe(rng);
+  expect(state.factions.map((_, f) => score(state, f).total)).toEqual(scores);
+});
+
+it("round-trips a multi-step breakthrough and rejects malformed routes and costs", () => {
+  const match = newGame(19, 1);
+  for (const region of match.layers.flat()) {
+    if (region.owner === 1) region.owner = -1;
+    if (region.army?.owner === 1) region.army = null;
+  }
+  match.layers[0][2].owner = 1;
+  match.layers[0][0].army!.level = 4;
+  const replay = newReplay(match);
+  const action = { kind: "breakthrough", e: 0, i: 0, to: 2, path: [1, 2] };
+  expect(execute(match, action)).toBe("");
+  expect(match.winner).toBe(0);
+  recordFrame(replay, match);
+  const text = JSON.stringify(replay);
+  expect(restoreState(parseReplay(text))).toEqual(match);
+  for (const path of [null, [], [2], [1, 0, 2], [1, 2, 1, 2], [1, 3], [1, 12], ["1", 2]]) {
+    const changed = JSON.parse(text);
+    changed.frames[1].order.action.path = path;
+    expect(() => parseReplay(JSON.stringify(changed))).toThrow();
+  }
+  const blocked = JSON.parse(text);
+  blocked.frames[0].state.layers[0][1].owner = 1;
+  blocked.frames[0].state.layers[0][1].city = 1;
+  expect(() => parseReplay(JSON.stringify(blocked))).toThrow();
+  const changed = JSON.parse(text);
+  changed.frames[1].state.ap++;
+  expect(() => parseReplay(JSON.stringify(changed))).toThrow();
+  for (const field of ["playerTurnStartLand", "playerCapturesThisRound"]) {
+    const missing = JSON.parse(text);
+    delete missing.frames[1].state[field];
+    expect(() => parseReplay(JSON.stringify(missing))).toThrow();
+  }
+  const legacy = JSON.parse(text);
+  for (const { state } of legacy.frames) {
+    state.rules = priorVictoryRules;
+    delete state.playerTurnStartLand;
+    delete state.playerCapturesThisRound;
+  }
+  expect(() => parseReplay(JSON.stringify(legacy))).toThrow();
 });

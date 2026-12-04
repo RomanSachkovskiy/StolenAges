@@ -1,9 +1,12 @@
+import { actionPoints, invalid } from "./rules";
 import {
   actionsPerTurn,
   buildingCapacity,
   buildings,
   eraCount,
   currentRules,
+  isBreakthroughPath,
+  usesScoreVictory,
   difficulties,
   goods,
   isFinished,
@@ -150,6 +153,7 @@ const orderKinds = [
   "ranged",
   "train",
   "march",
+  "breakthrough",
   "upgrade",
   "demolish",
 ];
@@ -162,7 +166,7 @@ const outcomes = [
   "destroyed",
 ];
 
-function validOrder(value: unknown, state: Snapshot) {
+function validOrder(value: unknown, state: Snapshot, previous?: Snapshot) {
   if (
     !record(value) ||
     value.round !== state.round ||
@@ -178,6 +182,18 @@ function validOrder(value: unknown, state: Snapshot) {
     !numberIn(action.i, 0, terrain.length - 1)
   )
     return false;
+  if (action.kind === "breakthrough") {
+    if (!previous || state.rules !== currentRules ||
+        !isBreakthroughPath(action.i, action.to, action.path)) return false;
+    const ap = previous.active === state.active && previous.round === state.round
+      ? previous.ap : actionsPerTurn(state.opponents);
+    const order = { kind: "breakthrough", e: action.e, i: action.i,
+      to: action.path[action.path.length - 1], path: action.path };
+    const before = { ...previous, active: state.active, ap, log: [] };
+    return !invalid(before, order) && ap - state.ap === actionPoints(order.kind, order.path) &&
+      value.outcome !== "" && (value.outcome !== "besieged" || action.path.length === 1);
+  }
+  if (action.path !== undefined) return false;
   if (action.kind === "march")
     return numberIn(action.to, 0, terrain.length - 1);
   if (action.to !== undefined) return false;
@@ -193,9 +209,9 @@ function validResult(value: Record<string, unknown>, opponents: number) {
   const { winner, reason, rules } = value;
   if (winner === null)
     return reason === "" ||
-      (rules === currentRules && reason === "playerEliminated" && opponents > 1);
+      (usesScoreVictory(rules) && reason === "playerEliminated" && opponents > 1);
   if (!numberIn(winner, 0, opponents)) return false;
-  return rules === currentRules
+  return usesScoreVictory(rules)
     ? oneOf(reason, ["conquest", "scoreTarget", "points"])
     : oneOf(reason, ["eliminated", "points", "domination"]);
 }
@@ -205,7 +221,7 @@ function validSnapshot(value: unknown): value is Snapshot {
     !record(value) ||
     value.version !== 3 ||
     (value.rules !== undefined &&
-      (value.rules !== currentRules || value.difficulty === undefined)) ||
+      (!usesScoreVictory(value.rules) || value.difficulty === undefined)) ||
     (value.difficulty !== undefined && !oneOf(value.difficulty, difficulties)) ||
     (value.opponents !== 1 && value.opponents !== 2 && value.opponents !== 3)
   )
@@ -227,6 +243,10 @@ function validSnapshot(value: unknown): value is Snapshot {
     numberIn(active, 0, opponents) &&
     numberIn(ap, 0, actionsPerTurn(opponents)) &&
     validResult(value, opponents) &&
+    (value.rules === currentRules
+      ? numberIn(value.playerTurnStartLand, 0, terrain.length * eraCount) &&
+        numberIn(value.playerCapturesThisRound, 0, opponents * actionsPerTurn(opponents))
+      : value.playerTurnStartLand === undefined && value.playerCapturesThisRound === undefined) &&
     Array.isArray(factions) &&
     factions.length === opponents + 1 &&
     factions.every(validFaction) &&
@@ -278,7 +298,7 @@ export function parseReplay(raw: string): Replay {
            state.round !== previous.round || order !== null)))
     )
       throw new Error("Invalid replay sequence");
-    if (order !== null && !validOrder(order, state))
+    if (order !== null && !validOrder(order, state, previous))
       throw new Error("Invalid replay order");
     previous = state;
   }

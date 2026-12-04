@@ -200,12 +200,12 @@ export class Atlas extends Phaser.Scene {
     this.zoom(position.zoom / cam.zoom);
     cam.setScroll(position.x, position.y);
   }
-  showOrder(entry?: Entry, duration = 0) {
+  showOrder(entry?: Entry, duration = 0, followCamera = true) {
     this.animation = entry
       ? { entry, started: performance.now(), duration }
       : undefined;
     this.refresh();
-    if (entry) {
+    if (entry && followCamera) {
       const { i, to } = entry.action;
       if (to === undefined) this.focus(i);
       else {
@@ -418,12 +418,10 @@ export class Atlas extends Phaser.Scene {
         g.fillStyle(p.light, 0.65).fillCircle(hx, hy, 3);
       }
 
-      const action = this.animation?.entry.action;
-      const moving =
-        !this.reducedMotion.matches &&
-        !!this.animation?.duration &&
-        action?.to === i &&
-        ["moved", "captured"].includes(this.animation?.entry.outcome ?? "");
+      const entry = this.animation?.entry;
+      const moving = !!entry && entry.action.to !== undefined &&
+        !this.reducedMotion.matches && !!this.animation?.duration &&
+        (["moved", "captured"].includes(entry.outcome) ? entry.action.to === i : entry.action.i === i);
       if (area.army && !moving)
         unit(g, x + 30, y - 7, era, banners[area.army.owner]);
       this.label(
@@ -493,14 +491,13 @@ export class Atlas extends Phaser.Scene {
     if (!this.animation) return;
     const {
       entry: {
-        action: { i, to },
+        action: { i, to, path },
         f,
         outcome,
       },
       started,
       duration,
     } = this.animation;
-    const [x, y] = regions[i].center;
     const [tx, ty] = regions[to ?? i].center;
     const tint = banners[f];
     const progress = duration ? Math.min(1, (now - started) / duration) : 1;
@@ -508,16 +505,25 @@ export class Atlas extends Phaser.Scene {
     g.lineStyle(4, tint, 0.95).strokeCircle(tx, ty, 36 + pulse * 14);
     g.lineStyle(2, 0xfff1bf, 0.9).strokeCircle(tx, ty, 29 + pulse * 9);
     if (to === undefined) return;
-    g.lineStyle(4, tint, 0.82).lineBetween(x, y, tx, ty);
-    if (reduced || !duration) return;
-    const arrived = outcome === "captured" || outcome === "moved";
-    const fraction = arrived
-      ? Math.min(1, progress * 1.3)
-      : Math.sin(progress * Math.PI) * 0.86;
+    const stops = [i, ...(path ?? [to])];
+    g.lineStyle(4, tint, 0.82);
+    for (let hop = 1; hop < stops.length; hop++) {
+      const [x, y] = regions[stops[hop - 1]].center;
+      const [nx, ny] = regions[stops[hop]].center;
+      g.lineBetween(x, y, nx, ny);
+    }
+    if (reduced || !duration || (outcome === "destroyed" && progress >= 0.85)) return;
+    const arrived = outcome === "captured" || outcome === "moved" || outcome === "destroyed";
+    const fraction = arrived ? Math.min(1, progress * 1.3) : Math.sin(progress * Math.PI) * 0.93;
+    const distance = fraction * (stops.length - 1);
+    const hop = Math.min(Math.floor(distance), stops.length - 2);
+    const offset = distance - hop;
+    const [x, y] = regions[stops[hop]].center;
+    const [nx, ny] = regions[stops[hop + 1]].center;
     unit(
       g,
-      x + (tx - x) * fraction + 30,
-      y + (ty - y) * fraction - 7,
+      x + (nx - x) * offset + 30,
+      y + (ny - y) * offset - 7,
       era,
       tint,
       Math.sin(progress * 26) * 2,

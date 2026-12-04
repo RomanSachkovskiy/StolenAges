@@ -1,6 +1,6 @@
 {
   "name": "stolen-ages",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Stolen-Ages — игра для браузера в разработке.",
   "main": "index.js",
   "directories": {

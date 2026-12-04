@@ -59,7 +59,7 @@ describe("match rules", () => {
     const s = newGame(2);
     expect(execute(s, { kind: "ranged", i: 0, e: 2 })).toBe("");
     expect(execute(s, { kind: "march", i: 0, to: 4, e: 2 })).toBe("");
-    expect(s.layers[2][4].owner).toBe(-1);
+    expect(s.layers[2][4].owner).toBe(0);
     expect(execute(s, { kind: "train", i: 4, e: 2 })).toBe("");
     expect(s.layers[2][4].army?.level).toBe(2);
     expect(s.layers[0][0].army?.level).toBe(1);

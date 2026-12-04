@@ -1,7 +1,9 @@
 import { attackForecast, hostile, previewOrder } from "./combat";
 import { candidates, invalid, isImmediate } from "./rules";
+import { breakthroughOrders } from "./operations";
+import { openingAllowsOrder } from "./round";
 import { cityPoints, score } from "./victory";
-import { actionsPerTurn, buildings, currentRules, eraCount, isFinished, scoreTarget, techs, type Action, type State } from "./world";
+import { actionsPerTurn, buildings, currentRules, usesScoreVictory, isMovement, eraCount, isFinished, scoreTarget, techs, type Action, type State } from "./world";
 
 export interface VictoryThreat {
   faction: number;
@@ -12,7 +14,7 @@ export interface VictoryThreat {
 
 /** One visible, legal winning opportunity per rival, if the position holds until its turn. */
 export function victoryThreats(s: State): VictoryThreat[] {
-  if (s.rules !== currentRules || isFinished(s)) return [];
+  if (!usesScoreVictory(s.rules) || isFinished(s)) return [];
   const threats: VictoryThreat[] = [];
   const playerLand = score(s, 0).land;
   // A capture can add one holding, its city, and the links between eras at this site.
@@ -27,13 +29,14 @@ export function victoryThreats(s: State): VictoryThreat[] {
       if (found) break;
       for (const [i, region] of layer.entries()) {
         const orders = candidates(turn, e, i);
+        if (region.army?.owner === faction) orders.push(...breakthroughOrders(turn, e, i));
         if (region.owner === faction)
           for (const [slot, building] of region.structures.entries())
             if (building)
               orders.push({ kind: "demolish", e, i, slot, building: building.kind });
         for (const action of orders) {
           const kind = action.kind;
-          if (kind === "march") {
+          if (isMovement(action)) {
             if (gap > captureGain && layer[action.to!].owner !== 0) continue;
           } else {
             // Pending buildings and upgrades cannot add points on this order. Purchases
@@ -44,8 +47,12 @@ export function victoryThreats(s: State): VictoryThreat[] {
             if (techs.includes(kind) && gap > 2) continue;
             if (buildings.includes(kind) && gap > 5) continue;
           }
-          if (invalid(turn, action)) continue;
-          if (kind === "march" && (!hostile(turn, action) || !attackForecast(turn, action).canCapture)) continue;
+          if (invalid(turn, action) || !openingAllowsOrder(turn, action)) continue;
+          if (isMovement(action)) {
+            if (hostile(turn, action)) {
+              if (!attackForecast(turn, action).canCapture) continue;
+            } else if (turn.rules !== currentRules || layer[action.to!].owner >= 0) continue;
+          }
           const after = previewOrder(turn, action);
           if (after && (after.winner === faction || after.reason === "playerEliminated")) {
             threats.push({ faction, action, score: standing.total, reason: after.reason });

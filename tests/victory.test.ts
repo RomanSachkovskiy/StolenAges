@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { resolveVictory } from "../src/victory";
 import { execute, previewOrder } from "../src/combat";
 import { endTurn, score } from "../src/round";
-import { isFinished, newGame, scoreTarget } from "../src/world";
+import { isFinished, newGame, priorVictoryRules, scoreTarget } from "../src/world";
 
 function nearTarget() {
   const s = newGame(84, 3);
@@ -121,8 +121,9 @@ it("resolves simultaneous income targets by score, then strategic terrain and ci
   expect([s.winner, s.reason]).toEqual([1, "scoreTarget"]);
 });
 
-it("can conquer an unmodified starting map before either faction reaches the target", () => {
+it("replays the 0.4.0 conquest from an unmodified starting map", () => {
   const match = newGame(11, 1, "easy");
+  match.rules = priorVictoryRules;
   const order = (kind: string, e: number, i: number) => ({ kind, e, i });
   const march = (e: number, i: number, to: number) => ({ kind: "march", e, i, to });
   // Open a second front in the Present, then use Logistics to reach all three capitals.

@@ -27,6 +27,11 @@ function position(reason: "conquest" | "scoreTarget" | "playerEliminated") {
       region.army = null;
     }
     const layer = match.layers[0];
+    if (reason === "playerEliminated") {
+      // Keep other factions alive in other eras, without offering a competing attack here.
+      for (const region of layer) if (region.owner === 2) region.owner = -1;
+      match.playerTurnStartLand = 1;
+    }
     layer[1].owner = loser;
     const attacker = reason === "conquest" ? 0 : 1;
     const origin = reason === "conquest" ? 0 : 2;
@@ -60,7 +65,7 @@ try {
     await page.goto(url);
     await button("Сохранённые партии").click();
     await expect(button("Назад")).toBeVisible();
-    const summary = { id: reason, savedAt: 1, opponents: match.opponents, round: 1, winner: null, reason: "" };
+    const summary = { id: reason, savedAt: 1, opponents: match.opponents, round: match.round, winner: null, reason: "" };
     const data = { ...summary, replay: newReplay(match), era: 0,
       selected: reason === "scoreTarget" ? 0 : 1, crashes: 0, playedMs: 0, aiMs: 0 };
     await page.evaluate(({ summary, data }) => new Promise<void>((resolve, reject) => {
@@ -87,7 +92,9 @@ try {
       await button("Действия").click();
       if (reason === "conquest") {
         await button("Войска").click();
-        await button("Атаковать из области «Златоград»").click();
+        await button("Отправить отряд").click();
+        await page.getByLabel("Отряд", { exact: true }).selectOption("0");
+        await button("Подтвердить приказ · Ясенев бор").click();
       } else {
         await button("Улучшить город").click();
       }

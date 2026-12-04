@@ -2,6 +2,10 @@ import {
   actionsPerTurn,
   dominationTarget,
   currentRules,
+  usesScoreVictory,
+  initialOwner,
+  factionCapitals,
+  isMovement,
   isFinished,
   maxRounds,
   neighbors,
@@ -13,7 +17,8 @@ import {
   type Entry,
   type Difficulty,
 } from "./world";
-import { candidates, echo, economy, hasHoldings, invalid, product } from "./rules";
+import { actionPoints, candidates, echo, economy, hasHoldings, invalid, product } from "./rules";
+import { breakthroughOrders } from "./operations";
 import { attackForecast, execute, hostile, powers } from "./combat";
 import { score, resolveVictory, standings, rankFactions } from "./victory";
 export { cityPoints, score } from "./victory";
@@ -35,7 +40,7 @@ function utility(s: State, a: Action) {
       Number(["pass", "crossing"].includes(terrain[a.i])) +
       echo(s, a.e, a.i)
     );
-  if (k === "march") {
+  if (isMovement(a)) {
     if (hostile(s, a)) {
       const p = powers(s, a);
       let exposure = 0;
@@ -100,11 +105,73 @@ function racePriorities(difficulty: Difficulty, opponents: number) {
   return policy;
 }
 
+// Each map size has a different opening frontier and point threshold.
+function campaignPriorities(difficulty: Difficulty, opponents: number, seed: number) {
+  const policy = racePriorities(difficulty, opponents);
+  if (difficulty === "easy") {
+    if (opponents === 1) Object.assign(policy, { caution: 7, past: 4 });
+    if (opponents === 3) Object.assign(policy, { caution: 13, past: 20 });
+  } else if (difficulty === "normal") {
+    if (opponents === 3) policy.past = 10;
+    else policy.city = 2;
+  } else if (opponents === 1) {
+    policy.city = 5;
+  } else if (opponents === 3) {
+    Object.assign(policy, { city: 3, past: 5.5 });
+  }
+  if (opponents === 1 && difficulty !== "easy") {
+    // Duel opponents vary in how strongly they focus on the past. Keep their strategy
+    // stable throughout a game without advancing the combat or decision RNG.
+    const focus = (Math.imul(seed, 0x9e3779b1) >>> 0) / 0x100000000;
+    policy.past = difficulty === "normal" ? 9 * focus : 8 * focus * focus;
+  }
+  return policy;
+}
+
+const economyPlans = {
+  normal: [
+    { expansion: 2, mine: 3, growth: 1, travel: 1 },
+    { expansion: 5, mine: 7, growth: 1.5, travel: 3 },
+  ],
+  hard: [
+    { expansion: 3, mine: 4, growth: 1, travel: 2 },
+    { expansion: 6, mine: 8, growth: 2, travel: 4 },
+  ],
+};
+
+function campaignValue(s: State, a: Action) {
+  const kind = a.kind;
+  if (s.difficulty === "easy" && s.opponents === 3) {
+    const capital = factionCapitals[s.active];
+    if (kind === "outpost" || isMovement(a)) {
+      const area = a.to ?? a.i;
+      if (area !== capital && !neighbors[capital].includes(area)) return -18;
+    }
+    if (kind === "tower" || kind === "wall") return 8;
+    if (kind === "mill" || kind === "farm" || kind === "mine") return 5;
+  }
+  if (!s.difficulty || s.difficulty === "easy") return 0;
+  const plan = economyPlans[s.difficulty][s.opponents - 1];
+  if (!plan) return 0;
+  const region = s.layers[a.e][a.i];
+  if (kind === "outpost" && region.owner < 0) return plan.expansion;
+  if (kind === "mine") return plan.mine / (1 + s.factions[s.active].stock.ore / 3);
+  if (kind === "city") return plan.growth * region.city;
+  if (kind === "breakthrough") return -plan.travel * (actionPoints(kind, a.path) - 1);
+  return 0;
+}
+
 function strategicValue(
   s: State, a: Action, policy: ReturnType<typeof priorities>, targetPenalty: number[],
 ) {
   let value = a.e === 0 ? policy.past : 0;
-  if (a.kind === "march" && hostile(s, a)) {
+  if (s.rules === currentRules) value += campaignValue(s, a);
+  if (a.kind === "breakthrough") {
+    const extraSteps = actionPoints(a.kind, a.path) - 1;
+    const costPerStep = s.difficulty === "easy" ? 4 : s.difficulty === "normal" ? 2 : 1;
+    value -= costPerStep * extraSteps;
+  }
+  if (isMovement(a) && hostile(s, a)) {
     const target = s.layers[a.e][a.to!];
     value -= policy.caution + (targetPenalty[target.owner] ?? 0);
     if (policy.tactics) {
@@ -125,17 +192,33 @@ function strategicValue(
   return value;
 }
 
+// Opening limits govern rival decisions; combat rules and action costs stay shared.
+export function openingAllowsOrder(s: State, a: Action) {
+  if (s.rules !== currentRules || !s.active || !isMovement(a) || a.to === undefined) return true;
+  if (s.layers[a.e][a.to].owner !== 0) return true;
+  let protectedArea = false;
+  if (s.difficulty === "easy" && s.round <= 2) {
+    protectedArea = initialOwner(s.opponents, a.to) !== s.active;
+  } else if (s.difficulty === "easy" && s.round <= 5) {
+    protectedArea = (s.playerCapturesThisRound ?? 0) >= 1;
+  } else if (s.difficulty === "normal" && s.round <= 3) {
+    protectedArea = (s.playerCapturesThisRound ?? 0) >= 2;
+  }
+  return !protectedArea || !attackForecast(s, a).canCapture;
+}
+
 export function ai(s: State, record?: RecordOrder) {
-  const choosePriorities = s.rules === currentRules ? racePriorities : priorities;
+  const choosePriorities = s.rules === currentRules ? campaignPriorities
+    : usesScoreVictory(s.rules) ? racePriorities : priorities;
   const policy = s.active !== 0 && s.difficulty
-    ? choosePriorities(s.difficulty, s.opponents)
+    ? choosePriorities(s.difficulty, s.opponents, s.seed)
     : undefined;
   let targetPenalty: number[] = [];
   if (policy?.rivalry && s.opponents > 1) {
     // Use the public standings at the beginning of this turn for all rival factions.
     const standings = s.factions.map((_, f) => score(s, f));
     const rivals = standings.filter((entry, f) =>
-      f !== s.active && (s.rules === currentRules ? entry.land > 0 : hasHoldings(s, f))
+      f !== s.active && (usesScoreVictory(s.rules) ? entry.land > 0 : hasHoldings(s, f))
     );
     const leader = Math.max(...rivals.map(entry => entry.total));
     targetPenalty = standings.map(entry =>
@@ -146,9 +229,12 @@ export function ai(s: State, record?: RecordOrder) {
     let best: Action | undefined,
       high = -Infinity;
     for (let e = 0; e < s.layers.length; e++)
-      for (let i = 0; i < terrain.length; i++)
-        for (const a of candidates(s, e, i)) {
-          if (invalid(s, a)) continue;
+      for (let i = 0; i < terrain.length; i++) {
+        const orders = candidates(s, e, i);
+        if (s.rules === currentRules && s.layers[e][i].army?.owner === s.active)
+          orders.push(...breakthroughOrders(s, e, i));
+        for (const a of orders) {
+          if (invalid(s, a) || !openingAllowsOrder(s, a)) continue;
           let value = utility(s, a) + roll(s) * (policy?.noise ?? 0.2);
           if (policy) value += strategicValue(s, a, policy, targetPenalty);
           if (value > high) {
@@ -156,6 +242,7 @@ export function ai(s: State, record?: RecordOrder) {
             best = a;
           }
         }
+      }
     if (!best) break;
     execute(s, best);
     record?.(s.log[s.log.length - 1], s);
@@ -175,15 +262,15 @@ export function endTurn(s: State, record?: RecordOrder) {
     if (r.siege) r.siege.progress = Math.min(2, r.siege.progress + 1);
   }
   const entries = standings(s);
-  if (s.rules === currentRules && resolveVictory(s, true, entries)) {
+  if (usesScoreVictory(s.rules) && resolveVictory(s, true, entries)) {
     s.active = 0;
     s.ap = actionsPerTurn(s.opponents);
     return;
   }
   const ranking = rankFactions(s, entries).filter(x =>
-    s.rules === currentRules ? x.land > 0 : !s.difficulty || hasHoldings(s, x.f),
+    usesScoreVictory(s.rules) ? x.land > 0 : !s.difficulty || hasHoldings(s, x.f),
   );
-  const dominant = s.rules !== currentRules && ranking.find((x) => x.land >= dominationTarget);
+  const dominant = !usesScoreVictory(s.rules) && ranking.find((x) => x.land >= dominationTarget);
   if (dominant || s.round === maxRounds) {
     s.winner = (dominant || ranking[0]).f;
     s.reason = dominant ? "domination" : "points";
@@ -198,6 +285,10 @@ export function endTurn(s: State, record?: RecordOrder) {
         faction.stand = s.round + 2;
     }
     s.round++;
+    if (s.rules === currentRules) {
+      s.playerTurnStartLand = entries[0].land;
+      s.playerCapturesThisRound = 0;
+    }
   }
   s.active = 0;
   s.ap = actionsPerTurn(s.opponents);

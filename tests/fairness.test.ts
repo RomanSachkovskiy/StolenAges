@@ -3,7 +3,7 @@ import { execute } from "../src/combat";
 import { newReplay, recordFrame, restoreState } from "../src/replay";
 import { endTurn, score } from "../src/round";
 import { hasHoldings, invalid } from "../src/rules";
-import { maxRounds, newGame, isFinished, techs, type OpponentCount } from "../src/world";
+import { maxRounds, newGame, priorVictoryRules, isFinished, techs, type OpponentCount } from "../src/world";
 
 function lastArmyAtBorder(opponents: OpponentCount) {
   const s = newGame(42, opponents);
@@ -64,8 +64,9 @@ it("keeps the previous elimination rules for a continued v0.3 duel", () => {
   expect(s.layers[0][2].owner).toBe(1);
 });
 
-it("marching into neutral land retains a unit there and does not award ownership", () => {
+it("continues v0.4.0 neutral marches without awarding ownership", () => {
   const s = newGame(4, 1);
+  s.rules = priorVictoryRules;
   s.layers[0][1].owner = -1;
   expect(execute(s, attack)).toBe("");
   expect(s.layers[0][1].owner).toBe(-1);

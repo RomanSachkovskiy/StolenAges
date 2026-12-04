@@ -114,6 +114,7 @@ export interface Action {
   e: number;
   i: number;
   to?: number;
+  path?: number[];
   slot?: number;
   building?: string;
 }
@@ -125,7 +126,36 @@ export interface Entry {
 }
 export const difficulties = ["easy", "normal", "hard"] as const;
 export type Difficulty = (typeof difficulties)[number];
-export const currentRules = "victory-0.4";
+export const defaultDifficulty: Difficulty = "normal";
+export const priorVictoryRules = "victory-0.4";
+export const currentRules = "balance-0.4.1";
+
+export function usesScoreVictory(rules: unknown) {
+  return rules === priorVictoryRules || rules === currentRules;
+}
+
+export function initialOwner(opponents: OpponentCount, i: number) {
+  if (opponents === 3 && (i === portCapital || i === portFields)) return 3;
+  const start = regions[i].start;
+  return start <= opponents ? start : -1;
+}
+
+export function isMovement(action: Action) {
+  return action.kind === "march" || action.kind === "breakthrough";
+}
+
+// A breakthrough path lists the visited regions, excluding the origin.
+export function isBreakthroughPath(i: number, to: unknown, path: unknown): path is number[] {
+  if (!Array.isArray(path) || path.length < 1 || path.length > 3 || path.at(-1) !== to) return false;
+  const visited = new Set([i]);
+  let previous = i;
+  for (const step of path) {
+    if (!Number.isInteger(step) || !neighbors[previous]?.includes(step) || visited.has(step)) return false;
+    visited.add(step);
+    previous = step;
+  }
+  return true;
+}
 
 export function scoreTarget(opponents: OpponentCount) {
   return ({ 1: 77, 2: 65, 3: 60 } as const)[opponents];
@@ -136,7 +166,9 @@ export function isFinished(state: { winner: number | null; reason?: string }) {
 }
 
 export interface State {
-  rules?: typeof currentRules;
+  rules?: typeof currentRules | typeof priorVictoryRules;
+  playerTurnStartLand?: number;
+  playerCapturesThisRound?: number;
   version: 3;
   difficulty?: Difficulty; // Absent in v0.3 saves.
   opponents: OpponentCount;
@@ -154,11 +186,13 @@ export interface State {
 export function newGame(
   seed: number,
   opponents: OpponentCount = defaultOpponents,
-  difficulty: Difficulty = "hard",
+  difficulty: Difficulty = defaultDifficulty,
 ): State {
   return {
     version: 3,
     rules: currentRules,
+    playerTurnStartLand: eraCount * regions.filter((_, i) => initialOwner(opponents, i) === 0).length,
+    playerCapturesThisRound: 0,
     opponents,
     difficulty,
     seed,
@@ -177,9 +211,8 @@ export function newGame(
       extraMarch: true,
     })),
     layers: Array.from({ length: eraCount }, (_, e) =>
-      regions.map(({ terrain: t, start }, i) => {
-        const port = opponents === 3 && (i === portCapital || i === portFields);
-        const owner = port ? 3 : start <= opponents ? start : -1;
+      regions.map(({ terrain: t }, i) => {
+        const owner = initialOwner(opponents, i);
         return {
           owner,
           city: Number(t === "city" || t === "village"),

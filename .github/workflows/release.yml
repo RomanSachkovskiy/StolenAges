@@ -95,7 +95,7 @@ jobs:
             gh release edit "$tag" --notes-file "$notes"
             exit 0
           fi
-          test "$subject" = "Release $title"
+          [[ "$subject" == "Release $title" || "$subject" == "Release $title: "?* ]]
 
           shopt -s nullglob
           screenshots=(docs/screenshots/"$tag"/*.png)

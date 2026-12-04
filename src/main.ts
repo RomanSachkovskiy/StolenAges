@@ -1,13 +1,17 @@
+import { version } from "../package.json";
 import { availableFollowUp, suggestManeuver, type Maneuver } from "./maneuver";
 import { victoryThreats } from "./victory-preview";
-import { route } from "./rules";
+import { planOperation, targetOperations, type OperationPlan } from "./operations";
 import Phaser from "phaser";
 import { Atlas } from "./map";
 import {
   actionsPerTurn,
   buildingCapacity,
+  currentRules,
+  defaultDifficulty,
   defaultOpponents,
   isCapital,
+  isMovement,
   isFinished,
   scoreTarget,
   type OpponentCount,
@@ -40,6 +44,7 @@ import {
   isImmediate,
   yieldPerBuilding,
   income,
+  reserveIncome,
   invalid,
   primary,
   product,
@@ -117,11 +122,11 @@ try {
 } catch {
   // The default language is available without storage.
 }
-function fresh(opponents: OpponentCount, difficulty: Difficulty = "hard") {
+function fresh(opponents: OpponentCount, difficulty: Difficulty = defaultDifficulty) {
   return newGame(crypto.getRandomValues(new Uint32Array(1))[0], opponents, difficulty);
 }
 let preferences = readPreferences();
-let difficultyChoice: Difficulty = "hard";
+let difficultyChoice: Difficulty = defaultDifficulty;
 let opponentChoice: OpponentCount = defaultOpponents;
 let matchId = "";
 let replay = newReplay(state);
@@ -140,13 +145,17 @@ let viewer:
   | {
       replay: Replay;
       index: number;
+      elapsed: number;
       speed: ReplayRate;
       playing: boolean;
       previous: string;
       archived: boolean;
     }
   | undefined;
+let suspendedReplay: { viewer: NonNullable<typeof viewer>; era: number; camera: ReturnType<Atlas["cameraPosition"]> } | undefined;
+const replayFrameMs = 900;
 let viewerTimer = 0;
+let lastReplayTick = 0;
 const playbackPanel = app.querySelector<HTMLElement>("#ai-playback")!;
 const playbackStatus =
   playbackPanel.querySelector<HTMLElement>("[role=status]")!;
@@ -333,7 +342,7 @@ function nextOrder(index: number) {
     el("strong", t(flags[f]) + " · " + t(eraKeys[action.e])),
     el(
       "div",
-      name(action.i) + (action.to === undefined ? "" : " → " + name(action.to)),
+      orderPath(action),
     ),
     el(
       "div",
@@ -388,7 +397,10 @@ function showVictoryThreats(parent: HTMLElement) {
   for (const threat of victoryThreats(state)) {
     const { action, faction, reason } = threat;
     const target = action.to ?? action.i;
-    const order = action.kind === "march" ? t("attack") + " " + name(action.i) + " → " + name(target)
+    const motion = state.layers[action.e][target].owner < 0 && !state.layers[action.e][target].army
+      ? "march" : "attack";
+    const order = isMovement(action)
+      ? t(action.kind === "breakthrough" ? "breakthrough" : motion) + " " + orderPath(action)
       : orderTitle(action) + " · " + name(target);
     const warning = el("div", "", "victory-warning");
     warning.append(
@@ -408,6 +420,10 @@ function showVictoryThreats(parent: HTMLElement) {
   }
 }
 
+function orderPath(a: Action) {
+  return [a.i, ...(a.path ?? (a.to === undefined ? [] : [a.to]))].map(name).join(" → ");
+}
+
 function orderTitle(a: Action, current = state) {
   if (a.kind === "city")
     return t(isCapital(current, a.i) ? "city" : "developSettlement");
@@ -416,15 +432,16 @@ function orderTitle(a: Action, current = state) {
   return t(a.kind);
 }
 function actionText(a: Action) {
-  return a.kind === "march"
-    ? t(hostile(state, a) ? "attack" : "march") + " → " + name(a.to!)
+  return isMovement(a)
+    ? t(a.kind === "breakthrough" ? "breakthrough" : hostile(state, a) ? "attack" : "march") + " → " + name(a.to!)
     : orderTitle(a);
 }
 function hint(a: Action) {
   const k = a.kind;
   const tech = state.factions[state.active].tech;
-  if (k === "march") {
-    if (!hostile(state, a)) return t("marchEffect");
+  if (isMovement(a)) {
+    if (!hostile(state, a))
+      return t(state.rules === currentRules && state.layers[a.e][a.to!].owner < 0 ? "occupyNeutral" : "marchEffect");
     const p = attackForecast(state, a);
     const outlook = p.alwaysCapture ? "captureCertain" : p.canCapture ? "capturePossible" : "captureImpossible";
     const warning = p.hp <= p.minLoss ? "fatalAttack" : p.hp <= p.maxLoss ? "riskyAttack" : "";
@@ -563,7 +580,7 @@ function upgradeHint(kind: string) {
 function actionButton(a: Action, label = actionText(a), plan?: Maneuver) {
   const reason = invalid(state, a);
   const price = amountText(cost(state, a));
-  const parts = [actionPoints(a.kind) + " " + t("ap"), price].filter(Boolean);
+  const parts = [actionPoints(a.kind, a.path) + " " + t("ap"), price].filter(Boolean);
   const b = btn("", () => runOrder(a, plan), "order", label);
   b.disabled = !!reason;
   b.append(
@@ -711,6 +728,53 @@ function drawEcho() {
   if (era > 0 && !bonus) details.append(el("p", t("echoNoIncome")));
   return details;
 }
+function operationPreview(plan: OperationPlan) {
+  const box = el("div", "", "orders");
+  if (plan.path.length) box.append(el("p", plan.path.map(name).join(" → ")));
+  const order = plan.order;
+  if (!order) {
+    box.append(el("p", t(plan.reason ?? "noRoute")));
+    return box;
+  }
+  if (order.to !== plan.goal)
+    box.append(el("p", t("firstLeg")
+      .replace("{region}", name(order.to!))
+      .replace("{goal}", name(plan.goal))));
+  box.append(actionButton(order, t("confirmMovement") + " · " + name(order.to!)));
+  return box;
+}
+
+function targetDispatch(e: number, goal: number) {
+  const box = el("div", "", "orders");
+  const openButton = btn(t("sendUnit"), () => {
+    const plans = targetOperations(state, e, goal);
+    if (!plans.length) {
+      box.replaceChildren(el("p", t("noUnitsInEra")));
+      return;
+    }
+    const label = el("label", t("chooseUnit"), "setting-field");
+    const selector = document.createElement("select");
+    selector.setAttribute("aria-label", t("chooseUnit"));
+    for (const [index, plan] of plans.entries()) {
+      const army = state.layers[e][plan.origin].army!;
+      const option = name(plan.origin) + " · " + t(army.kind) + " · " +
+        army.hp + " " + t("hp") +
+        (plan.reason ? " · " + t(plan.reason) : index === 0 ? " · " + t("recommendedUnit") : "");
+      selector.add(new Option(option, String(plan.origin)));
+    }
+    label.append(selector);
+    const preview = el("div");
+    const refresh = () => preview.replaceChildren(
+      operationPreview(planOperation(state, e, Number(selector.value), goal)),
+    );
+    selector.onchange = refresh;
+    refresh();
+    box.replaceChildren(label, preview);
+  });
+  box.append(openButton);
+  return box;
+}
+
 function drawPanel() {
   sheet.replaceChildren();
   sheet.hidden = !panel;
@@ -768,6 +832,8 @@ function drawPanel() {
       if (enemies.length)
         sheet.append(el("p", t("adjacentEnemies") + " · " + enemies.map(i => name(i)).join(", ")));
     }
+    if (state.rules === currentRules && r.owner !== state.active)
+      sheet.append(targetDispatch(era, selected));
     if (panel === "build") sheet.append(buildingManager(r));
     if (r.army)
       sheet.append(
@@ -839,7 +905,7 @@ function drawPanel() {
       )
         list.append(actionButton(a));
     }
-    if (panel === "army" && r.owner > 0) {
+    if (state.rules !== currentRules && panel === "army" && r.owner > 0) {
       for (const i of neighbors[selected]) {
         if (state.layers[era][i].army?.owner === 0)
           list.append(
@@ -851,7 +917,7 @@ function drawPanel() {
       }
       if (!list.childElementCount) list.append(el("p", t("approachTarget")));
     }
-    if (!list.childElementCount)
+    if (!list.childElementCount && !(state.rules === currentRules && r.owner !== state.active && panel === "army"))
       list.append(el("p", t(panel === "army" ? "noArmy" : "ownership")));
     if (panel === "army" && r.army?.owner === 0) {
       const label = el("label", t("route"));
@@ -863,15 +929,7 @@ function drawPanel() {
       destination.onchange = () => {
         preview.replaceChildren();
         if (!destination.value) return;
-        const path = route(state, era, selected, Number(destination.value));
-        if (!path.length) {
-          preview.append(el("p", t("noRoute")));
-          return;
-        }
-        preview.append(
-          el("p", path.map(name).join(" → ")),
-          actionButton({ kind: "march", e: era, i: selected, to: path[1] }),
-        );
+        preview.append(operationPreview(planOperation(state, era, selected, Number(destination.value))));
       };
       label.append(destination);
       list.append(label, preview);
@@ -882,6 +940,7 @@ function drawPanel() {
     for (const layer of projected.layers)
       for (const area of layer) finishConstruction(area);
     const rates = income(projected, 0);
+    const reserve = reserveIncome(projected, 0, rates);
     for (const g of goods)
       table(
         sheet,
@@ -892,7 +951,11 @@ function drawPanel() {
           rates[g] +
           ")",
       );
-    if (state.difficulty)
+    if (state.rules === currentRules) {
+      const supplies = goods.filter(g => reserve[g] > 0)
+        .map(g => t(g) + " +" + reserve[g]);
+      table(sheet, t("reserveIncome"), supplies.join(" · ") || "—");
+    } else if (state.difficulty)
       sheet.append(
         el("p", t("capitalOre")
           .replace("{mine}", name(terrain.indexOf("mine")))
@@ -943,10 +1006,9 @@ function drawPanel() {
             " · " +
             t(eraKeys[l.action.e]) +
             " · " +
-            name(l.action.i) +
+            orderPath(l.action) +
             " · " +
             orderTitle(l.action) +
-            (l.action.to !== undefined ? " → " + name(l.action.to) : "") +
             (l.outcome ? " · " + t(l.outcome) : ""),
         ),
       );
@@ -1356,9 +1418,11 @@ async function useArchivedReplay(id: string, download: boolean) {
 }
 
 function openReplay(recording: Replay, previous: string, archived = false) {
+  suspendedReplay = undefined;
   viewer = {
     replay: recording,
     index: 0,
+    elapsed: 0,
     speed: 1,
     playing: false,
     previous,
@@ -1375,15 +1439,41 @@ function openReplay(recording: Replay, previous: string, archived = false) {
 
 function closeReplay() {
   if (!viewer) return;
-  const { previous } = viewer;
-  window.clearTimeout(viewerTimer);
+  const previous = viewer.previous === "result" && viewer.replay !== replay
+    ? "menu"
+    : viewer.previous;
+  cancelAnimationFrame(viewerTimer);
   viewer = undefined;
   displayState = undefined;
   atlas.showOrder();
   open(previous);
 }
 
+function replayMenu() {
+  if (!viewer) return;
+  stopReplay();
+  suspendedReplay = { viewer, era: displayEra, camera: atlas.cameraPosition() };
+  viewer = undefined;
+  displayState = undefined;
+  atlas.showOrder();
+  open("menu");
+}
+
+function resumeReplay() {
+  if (!suspendedReplay) return;
+  const saved = suspendedReplay;
+  suspendedReplay = undefined;
+  viewer = saved.viewer;
+  displayEra = saved.era;
+  displayState = { ...viewer.replay.frames[viewer.index].state, log: [] };
+  open("replay");
+  atlas.restoreCamera(saved.camera);
+  renderReplayFrame();
+}
+
 let replayStatus: HTMLElement;
+let replaySlider: HTMLInputElement;
+let replayTime: HTMLElement;
 let replayToggle: HTMLButtonElement;
 let replayBack: HTMLButtonElement;
 let replayNext: HTMLButtonElement;
@@ -1400,8 +1490,7 @@ function updateReplayControls() {
       " · " +
       t(eraKeys[order.action.e]) +
       " · " +
-      name(order.action.i) +
-      (order.action.to === undefined ? "" : " → " + name(order.action.to)) +
+      orderPath(order.action) +
       " · " +
       orderTitle(order.action, displayState) +
       (order.outcome ? " · " + t(order.outcome) : "")
@@ -1423,40 +1512,82 @@ function updateReplayControls() {
   }
 }
 
-function showFrame(index: number, duration = 0) {
+function replayLength() {
+  return viewer ? (viewer.replay.frames.length - 1) * replayFrameMs : 0;
+}
+
+function clockTime(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  return [Math.floor(seconds / 60), seconds % 60].map(value => String(value).padStart(2, "0")).join(":");
+}
+
+function updateReplayTime() {
   if (!viewer) return;
-  viewer.index = Math.max(0, Math.min(index, viewer.replay.frames.length - 1));
+  const total = replayLength();
+  const endTime = Math.ceil(total / 1000) * 1000;
+  const time = clockTime(viewer.elapsed === total ? endTime : viewer.elapsed) + " / " + clockTime(endTime);
+  replaySlider.value = String(Math.floor(viewer.elapsed));
+  if (replayTime.textContent !== time) {
+    replayTime.textContent = time;
+    replaySlider.setAttribute("aria-valuetext", time);
+  }
+}
+
+function renderReplayFrame(duration = 0) {
+  if (!viewer) return;
   const { state: snapshot, order } = viewer.replay.frames[viewer.index];
   displayState = { ...snapshot, log: [] };
-  let currentOrder = order;
-  for (
-    let previous = viewer.index - 1;
-    !currentOrder && previous >= 0;
-    previous--
-  )
-    currentOrder = viewer.replay.frames[previous].order;
-  displayEra = currentOrder?.action.e ?? 0;
-  app.dataset.era = eraKeys[displayEra];
-  atlas.showOrder(order ?? undefined, duration);
+  atlas.showOrder(order?.action.e === displayEra ? order : undefined, duration, false);
   updateReplayControls();
 }
 
-function stopReplay() {
+function seekReplay(ms: number, animate = false) {
   if (!viewer) return;
-  window.clearTimeout(viewerTimer);
-  viewer.playing = false;
-  showFrame(viewer.index);
+  viewer.elapsed = Math.max(0, Math.min(ms, replayLength()));
+  const index = Math.floor(viewer.elapsed / replayFrameMs);
+  if (index !== viewer.index) {
+    viewer.index = index;
+    renderReplayFrame(animate ? replayFrameMs / viewer.speed : 0);
+  }
+  updateReplayTime();
 }
 
-function replayAdvance() {
+function advanceReplayTo(now: number) {
   if (!viewer?.playing) return;
-  if (viewer.index >= viewer.replay.frames.length - 1) {
-    stopReplay();
-    return;
+  seekReplay(viewer.elapsed + (now - lastReplayTick) * viewer.speed, true);
+  lastReplayTick = now;
+  if (viewer.elapsed === replayLength()) {
+    viewer.playing = false;
+    updateReplayControls();
   }
-  const duration = orderSpeeds.medium / viewer.speed;
-  showFrame(viewer.index + 1, duration);
-  viewerTimer = window.setTimeout(replayAdvance, duration);
+}
+
+function stopReplay() {
+  if (!viewer?.playing) return;
+  cancelAnimationFrame(viewerTimer);
+  advanceReplayTo(performance.now());
+  viewer.playing = false;
+  renderReplayFrame();
+}
+
+function tickReplay() {
+  advanceReplayTo(performance.now());
+  if (viewer?.playing) viewerTimer = requestAnimationFrame(tickReplay);
+}
+
+function toggleReplay() {
+  if (!viewer || !replayLength()) return;
+  if (viewer.playing) return stopReplay();
+  if (viewer.elapsed === replayLength()) seekReplay(0);
+  viewer.playing = true;
+  lastReplayTick = performance.now();
+  updateReplayControls();
+  viewerTimer = requestAnimationFrame(tickReplay);
+}
+
+function jumpReplayFrame(index: number) {
+  stopReplay();
+  seekReplay(index * replayFrameMs);
 }
 
 function drawViewer() {
@@ -1466,42 +1597,51 @@ function drawViewer() {
   const recording = viewer.replay;
   replayStatus = el("div", "", "replay-status");
   replayStatus.setAttribute("role", "status");
-  header.append(
-    btn(t("back"), closeReplay),
-    el("strong", t("replayItem")),
-    replayStatus,
-  );
-  replayToggle = btn(
-    t("playReplay"),
-    () => {
-      if (!viewer) return;
-      if (viewer.playing) stopReplay();
-      else {
-        if (viewer.index >= recording.frames.length - 1) showFrame(0);
-        viewer.playing = true;
-        replayAdvance();
+  const tabs = el("nav");
+  for (const [i, k] of eraKeys.entries()) {
+    const tab = btn(t(k), () => {
+      displayEra = i;
+      app.dataset.era = k;
+      for (const [n, button] of Array.from(tabs.children).entries()) {
+        button.classList.toggle("on", n === i);
+        button.setAttribute("aria-pressed", String(n === i));
       }
-    },
-    "primary",
-  );
-  replayBack = btn(
-    "‹",
-    () => {
-      stopReplay();
-      if (viewer) showFrame(viewer.index - 1);
-    },
-    "",
-    t("previousOrder"),
-  );
-  replayNext = btn(
-    "›",
-    () => {
-      stopReplay();
-      if (viewer) showFrame(viewer.index + 1);
-    },
-    "",
-    t("nextOrder"),
-  );
+      renderReplayFrame();
+    }, displayEra === i ? "on" : "");
+    tab.setAttribute("aria-pressed", String(displayEra === i));
+    tabs.append(tab);
+  }
+  header.append(btn("‹", closeReplay, "icon", t("back")), tabs, replayStatus, btn("☰", replayMenu, "icon", t("menu")));
+  tools.hidden = false;
+  tools.append(btn("+", () => atlas.zoom(1.3), "icon", t("zoomIn")), scaleLabel, btn("−", () => atlas.zoom(1 / 1.3), "icon", t("zoomOut")));
+  replayToggle = btn(t("playReplay"), toggleReplay, "primary");
+  replayToggle.disabled = !replayLength();
+  replayBack = btn("‹", () => { if (viewer) jumpReplayFrame(viewer.index - 1); }, "", t("previousOrder"));
+  replayNext = btn("›", () => { if (viewer) jumpReplayFrame(viewer.index + 1); }, "", t("nextOrder"));
+  replaySlider = document.createElement("input");
+  replaySlider.type = "range";
+  replaySlider.min = "0";
+  replaySlider.max = String(replayLength());
+  replaySlider.step = "1";
+  replaySlider.disabled = !replayLength();
+  replaySlider.setAttribute("aria-label", t("replayTime"));
+  replaySlider.onpointerdown = stopReplay;
+  replaySlider.oninput = () => {
+    const target = Number(replaySlider.value);
+    stopReplay();
+    seekReplay(target);
+  };
+  replaySlider.onkeydown = event => {
+    if (!viewer) return;
+    const offsets: Record<string, number> = { ArrowLeft: -1000, ArrowDown: -1000, ArrowRight: 1000, ArrowUp: 1000, PageDown: -10000, PageUp: 10000 };
+    if (!(event.key in offsets) && event.key !== "Home" && event.key !== "End") return;
+    event.preventDefault();
+    stopReplay();
+    seekReplay(event.key === "Home" ? 0 : event.key === "End" ? replayLength() : viewer.elapsed + offsets[event.key]);
+  };
+  replayTime = el("span", "", "replay-time");
+  const timeline = el("div", "", "replay-timeline");
+  timeline.append(replaySlider, replayTime);
   const rounds = [
     ...new Set(recording.frames.map(({ state: snapshot }) => snapshot.round)),
   ];
@@ -1511,8 +1651,7 @@ function drawViewer() {
     recording.frames[viewer.index].state.round,
     String,
     (round) => {
-      stopReplay();
-      showFrame(
+      jumpReplayFrame(
         recording.frames.findIndex(
           ({ state: snapshot }) => snapshot.round === round,
         ),
@@ -1526,18 +1665,22 @@ function drawViewer() {
     viewer.speed,
     (rate) => new Intl.NumberFormat(lang).format(rate) + "×",
     (rate) => {
-      if (viewer) viewer.speed = rate;
+      if (viewer) {
+        advanceReplayTo(performance.now());
+        viewer.speed = rate;
+      }
     },
   );
   replayArchive = viewer.archived
     ? undefined
     : btn(t("archiveReplay"), () => void archiveReplay(recording));
-  foot.append(replayBack, replayToggle, replayNext, roundField, speed);
+  foot.append(timeline, replayBack, replayToggle, replayNext, roundField, speed);
   replayLimitNote = replayArchive ? el("small", t("replaysFull")) : undefined;
   if (replayArchive && replayLimitNote)
     foot.append(replayArchive, replayLimitNote);
   foot.append(btn(t("downloadReplay"), () => downloadReplay(recording)));
   updateReplayControls();
+  updateReplayTime();
 }
 
 function draw() {
@@ -1618,6 +1761,7 @@ function draw() {
   if (screen === "menu" || screen === "pause") {
     box.append(el("div", "✥", "seal"));
     title("Stolen Ages");
+    box.append(el("small", t("version") + " " + version));
     box.append(
       el(
         "p",
@@ -1625,6 +1769,7 @@ function draw() {
         "subtitle",
       ),
     );
+    if (suspendedReplay) button("resumeReplay", resumeReplay, "primary");
     if (started)
       button(
         isFinished(state) ? "results" : "resume",
@@ -1773,7 +1918,8 @@ function draw() {
     title(t("help"));
     box.append(
       el("small", guide + 1 + " / 5"),
-      el("p", t(state.rules && (guide === 0 || guide === 4) ? "victoryGuide" + guide : "guide" + guide)
+      el("p", t(state.rules === currentRules && guide === 3 ? "balanceGuide3"
+        : state.rules && (guide === 0 || guide === 4) ? "victoryGuide" + guide : "guide" + guide)
         .replace("{target}", String(dominationTarget))
         .replace("{goal}", String(scoreTarget(state.opponents)))
         .replace("{round}", String(maxRounds))),
@@ -1824,9 +1970,9 @@ function draw() {
               aiTimeMs: Math.round(aiMs),
               crashCount: crashes,
               apSpentByKind: state.log
-                .filter((x) => x.f === 0 && actionPoints(x.action.kind) > 0)
+                .filter((x) => x.f === 0 && actionPoints(x.action.kind, x.action.path) > 0)
                 .reduce<Record<string, number>>((counts, x) => {
-                  counts[x.action.kind] = (counts[x.action.kind] ?? 0) + 1;
+                  counts[x.action.kind] = (counts[x.action.kind] ?? 0) + actionPoints(x.action.kind, x.action.path);
                   return counts;
                 }, {}),
               turnsPerEra: eraKeys.map(
@@ -1873,6 +2019,7 @@ sheet.addEventListener(
   { passive: true },
 );
 window.addEventListener("keydown", (ev) => {
+  if (screen === "replay" && ev.key === "Escape") { replayMenu(); return; }
   if (screen !== "game" || playback) return;
   if (["1", "2", "3"].includes(ev.key)) changeEra(Number(ev.key) - 1);
   if (ev.key === "Escape") {

@@ -1,5 +1,7 @@
 import {
   currentRules,
+  usesScoreVictory,
+  isMovement,
   factionCapitals,
   goods,
   roll,
@@ -24,25 +26,24 @@ export function powers(s: State, a: Action) {
     t = s.layers[a.e][j],
     d = t.army,
     f = t.owner;
-  const attack =
-    (8 +
-      2 * (army.level - 1) +
-      (army.kind === "ranged" && ["plain", "farmland"].includes(terrain[j])
-        ? 2
-        : 0)) *
+  const updated = s.rules === currentRules;
+  const openTerrain = terrain[j] === "plain" || terrain[j] === "farmland";
+  const rangedBonus = army.kind === "ranged" && openTerrain ? (updated ? 3 : 2) : 0;
+  const attack = (8 + 2 * (army.level - 1) + rangedBonus) *
     (s.factions[army.owner].hungry ? 0.85 : 1);
   const fort = s.factions[f]?.tech.includes("fortification") ? 1 : 0;
   const siege = t.siege?.owner === army.owner && t.siege.progress >= 2;
   const bridge = buildingLevel(t, "fortifiedBridge");
   const tower = buildingLevel(t, "tower");
   const wall = buildingLevel(t, "wall");
+  const roughTerrain = terrain[j] === "forest" || terrain[j] === "pass";
+  const infantryBonus = d?.kind !== "infantry" ? 0
+    : updated ? 2 + Number(roughTerrain) : 2 * Number(roughTerrain);
   const defense =
     6 +
     (s.difficulty && d ? 2 : 0) +
     2 * ((d?.level ?? 1) - 1) +
-    (d?.kind === "infantry" && ["forest", "pass"].includes(terrain[j])
-      ? 2
-      : 0) +
+    infantryBonus +
     (terrain[j] === "pass" ? 1 : 0) +
     2 * t.city +
     (t.city ? 2 : 0) +
@@ -101,7 +102,7 @@ function march(s: State, a: Action, battleRoll: (s: State) => number) {
       return "destroyed";
     }
     if (hit < defense) {
-      if (buildingLevel(t, "wall") || t.city >= 3) {
+      if ((a.path?.length ?? 1) === 1 && (buildingLevel(t, "wall") || t.city >= 3)) {
         if (t.siege?.owner !== s.active || t.siege.from !== a.i)
           t.siege = { owner: s.active, from: a.i, progress: 1 };
         return "besieged";
@@ -116,6 +117,9 @@ function march(s: State, a: Action, battleRoll: (s: State) => number) {
     }
     t.owner = s.active;
     t.siege = null;
+    outcome = "captured";
+  } else if (s.rules === currentRules && t.owner < 0) {
+    t.owner = s.active;
     outcome = "captured";
   }
   t.army = army;
@@ -159,11 +163,12 @@ function applyOrder(s: State, a: Action, battleRoll: (s: State) => number) {
     r = s.layers[a.e][a.i],
     price = cost(s, a);
   for (const g of goods) p.stock[g] -= price[g] ?? 0;
-  s.ap -= actionPoints(a.kind);
-  const target = a.kind === "march" ? s.layers[a.e][a.to!] : undefined;
+  s.ap -= actionPoints(a.kind, a.path);
+  const target = isMovement(a) ? s.layers[a.e][a.to!] : undefined;
+  const previousOwner = target?.owner;
   const defender = target?.army?.owner ?? target?.owner ?? -1;
   let outcome = "";
-  if (a.kind === "march") outcome = march(s, a, battleRoll);
+  if (isMovement(a)) outcome = march(s, a, battleRoll);
   else if (a.kind === "train") r.army!.level++;
   else if (["infantry", "ranged"].includes(a.kind))
     r.army = {
@@ -183,8 +188,11 @@ function applyOrder(s: State, a: Action, battleRoll: (s: State) => number) {
     for (const t of layer)
       if (t.siege && layer[t.siege.from].army?.owner !== t.siege.owner)
         t.siege = null;
-  s.log.push({ round: s.round, f, action: { ...a }, outcome });
-  if (s.rules === currentRules) {
+  const action = a.path ? { ...a, path: [...a.path] } : { ...a };
+  s.log.push({ round: s.round, f, action, outcome });
+  if (s.rules === currentRules && f !== 0 && outcome === "captured" && previousOwner === 0)
+    s.playerCapturesThisRound = (s.playerCapturesThisRound ?? 0) + 1;
+  if (usesScoreVictory(s.rules)) {
     resolveVictory(s);
   } else if (s.difficulty) {
     if (outcome === "captured" || outcome === "destroyed" || !hasHoldings(s, 0))

@@ -6,6 +6,9 @@ import { maxRounds, newGame } from "../src/world";
 
 it("previews a two-turn maneuver without spending resources, actions or random rolls", () => {
   const match = newGame(42, 1);
+  // Keep the staging route clear while the rival makes genuine orders in another era.
+  match.layers[2][3].army = match.layers[0][3].army;
+  match.layers[0][3].army = null;
   const original = structuredClone(match);
   const plan = suggestManeuver(match, { e: 0, i: 0 })!;
   expect(match).toEqual(original);
